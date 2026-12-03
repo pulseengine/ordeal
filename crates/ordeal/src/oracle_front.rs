@@ -3,7 +3,7 @@
 //! `oracle::to_z3` translates ordeal's *own* trees, so the rest of the
 //! oracle checks the engine, never the SMT-LIB reader. This leg reads text:
 //! for a script `S`, Z3 parses `S` with its own parser
-//! ([`z3::Solver::from_string`]) and ordeal's reader produces its tree
+//! ([`z3::Solver::load_smtlib2`]) and ordeal's reader produces its tree
 //! ([`crate::smtlib::read_script`]); ordeal's tree goes through
 //! [`super::to_z3`], and for every assertion `k` Z3 decides
 //! `A_Z3[k] xor A_ord[k]`. Unsat means the two readings of assertion `k`
@@ -35,7 +35,7 @@
 //!   by an entry of [`Z3_REFUSES_ALLOW_LIST`], each with its reason;
 //! - **both refuse** — counted, not compared.
 //!
-//! Z3 keeps reading after an `(error …)` and `from_string` then reports a
+//! Z3 keeps reading after an `(error …)` and `load_smtlib2` then reports a
 //! parser error for the whole script, so any error is "Z3 refuses".
 //!
 //! Not trusted, not on any verdict path: a differential, like the rest of
@@ -44,7 +44,6 @@
 use super::{XorShift64, to_z3};
 use crate::smtlib::{self, ScriptReading};
 use crate::term::{BoolTerm, BvTerm, Sort};
-use std::ffi::CStr;
 use std::fmt::Write as _;
 use z3::ast::Bool;
 use z3::{Params, SatResult, Solver};
@@ -66,26 +65,13 @@ pub fn z3_read(script: &str) -> Z3Reading {
         return Z3Reading::Refused("NUL byte in script".into());
     }
     let solver = Solver::new();
-    solver.from_string(script);
-    let ctx = solver.get_context().get_z3_context();
-    // SAFETY: `ctx` is the live thread-local context `solver` was created
-    // in; both calls only read its error state. The safe `z3` crate clears
-    // the error handler (`Z3_set_error_handler(ctx, None)`), so a parse
-    // error sets this code instead of exiting the process.
-    let code = unsafe { z3_sys::Z3_get_error_code(ctx) };
-    if code != z3_sys::ErrorCode::Ok {
-        // SAFETY: as above; Z3 returns a NUL-terminated string it owns.
-        let msg = unsafe {
-            let p = z3_sys::Z3_get_error_msg(ctx, code);
-            if p.is_null() {
-                String::new()
-            } else {
-                CStr::from_ptr(p).to_string_lossy().into_owned()
-            }
-        };
-        return Z3Reading::Refused(format!("{code:?}: {msg}"));
+    // z3 0.25 clears the error code before the call and returns Z3's code
+    // and message, so no `z3-sys` call is needed to read them.
+    match solver.load_smtlib2(script) {
+        Ok(()) => Z3Reading::Accepted(solver.get_assertions()),
+        Err(z3::Error::Z3 { code, message }) => Z3Reading::Refused(format!("{code:?}: {message}")),
+        Err(e) => Z3Reading::Refused(e.to_string()),
     }
-    Z3Reading::Accepted(solver.get_assertions())
 }
 
 // ─── Name linking ────────────────────────────────────────────────────────────
@@ -237,7 +223,9 @@ fn classify(z3: Z3Reading, ord: Result<ScriptReading, smtlib::SmtError>) -> Fron
     for (k, (az, ao)) in z3_asserts.iter().zip(&reading.assertions).enumerate() {
         let ord = to_z3(ao);
         let solver = Solver::new();
-        solver.set_params(&params);
+        solver
+            .set_params(&params)
+            .expect("Z3 accepts the timeout parameter");
         for l in &links {
             solver.assert(l);
         }

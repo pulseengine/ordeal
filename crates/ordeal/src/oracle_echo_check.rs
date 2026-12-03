@@ -399,7 +399,9 @@ pub fn run(script: &str, timeout_ms: u32) -> EchoCheck {
     let solver = Solver::new();
     let mut params = Params::new();
     params.set_u32("timeout", timeout_ms);
-    solver.set_params(&params);
+    solver
+        .set_params(&params)
+        .expect("Z3 accepts the timeout parameter");
     for a in &assertions {
         solver.assert(a);
     }

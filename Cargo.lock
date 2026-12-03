@@ -408,7 +408,6 @@ dependencies = [
  "serde_json",
  "sha2",
  "z3",
- "z3-sys",
 ]
 
 [[package]]

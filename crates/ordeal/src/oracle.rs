@@ -270,7 +270,9 @@ pub fn sliver_z3_check(assertions: &[ExtBoolTerm]) -> OracleVerdict {
     let solver = Solver::new();
     let mut params = Params::new();
     params.set_u32("timeout", 5_000);
-    solver.set_params(&params);
+    solver
+        .set_params(&params)
+        .expect("Z3 accepts the timeout parameter");
     for a in assertions {
         solver.assert(ext_bool_to_z3(a));
     }
@@ -630,7 +632,9 @@ pub fn z3_check(assertions: &[BoolTerm]) -> OracleVerdict {
     // harness. A timeout surfaces as `Unknown`, which never disagrees.
     let mut params = Params::new();
     params.set_u32("timeout", 2_000);
-    solver.set_params(&params);
+    solver
+        .set_params(&params)
+        .expect("Z3 accepts the timeout parameter");
     for a in assertions {
         solver.assert(to_z3(a));
     }
