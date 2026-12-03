@@ -208,7 +208,9 @@ fn classify(originals: &[Bool], links: &[Bool], echoed: Echoed, post: Option<Pos
     params.set_u32("timeout", CHECK_TIMEOUT_MS);
     for (k, (ao, ae)) in originals.iter().zip(&echo_asserts).enumerate() {
         let solver = Solver::new();
-        solver.set_params(&params);
+        solver
+            .set_params(&params)
+            .expect("Z3 accepts the timeout parameter");
         for l in links {
             solver.assert(l);
         }

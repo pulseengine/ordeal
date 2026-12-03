@@ -702,7 +702,9 @@ mod lowering_diff {
         let solver = Solver::new();
         let mut params = Params::new();
         params.set_u32("timeout", 20_000);
-        solver.set_params(&params);
+        solver
+            .set_params(&params)
+            .expect("Z3 accepts the timeout parameter");
         let rewritten = expand_bv(derived).expect("sorted");
         solver.assert(bv_to_z3(&rewritten).eq(native).not());
         solver.check()
