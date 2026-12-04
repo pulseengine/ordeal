@@ -27,6 +27,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two under wasmtime. The equivalence harness `claim-check-equiv` went with
   the script, since there is no second implementation left to compare. The
   predicate reference moved to the header of `tools/claim-check/src/main.rs`.
+- **Bazel `--config=wasm` and the `wasm32_wasip2` platform (#340).** The
+  config could not load: it set `@rules_wasm_component//wasm:component_model`,
+  which the pinned rules_wasm_component no longer declares, and no CI job
+  built it. Following the #136 disposition, the wasm32-wasip2 component has a
+  single source, the cargo build that the required `Build (wasm32-wasip2)` job
+  and the native↔wasm differential gate. Nothing consumed a Bazel-built wasm
+  artifact (rules_ordeal downloads release binaries). `bazel build
+  --config=wasm` now fails with "Config value 'wasm' is not defined".
 
 ## [0.38.1] - 2026-11-27
 
