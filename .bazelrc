@@ -1,8 +1,9 @@
 # Ordeal Bazel Configuration
 #
 # Mirrors the PulseEngine org conventions (see synth/.bazelrc), trimmed to what
-# ordeal needs: a native Rust build and a wasm32-wasip2 component build. No
-# ARM / Renode / Rocq configs — ordeal is a host-side solver + wasip2 target.
+# ordeal needs: a native Rust build. No ARM / Renode / Rocq configs. The
+# wasm32-wasip2 component is built by cargo, not Bazel (#136; #340 removed the
+# unused --config=wasm).
 
 # Common settings
 common --enable_bzlmod
@@ -36,13 +37,6 @@ test --test_summary=detailed
 build --experimental_reuse_sandbox_directories
 build --experimental_inmemory_jdeps_files
 build --experimental_inmemory_dotd_files
-
-# WASM Component Model settings (wasm32-wasip2 — the loom self-optimization path)
-# Ordeal MUST build as a wasip2 component: loom compiles itself to a wasm
-# component and embeds ordeal in-process, so the varisat SAT backend is the
-# primary engine on this path (native CaDiCaL is cfg-gated off here).
-build:wasm --platforms=//bazel/platforms:wasm32_wasip2
-build:wasm --@rules_wasm_component//wasm:component_model=true
 
 # Debug build
 build:debug --compilation_mode=dbg
