@@ -3714,3 +3714,29 @@ artifacts:
         target: VER-099
       - type: part-of-execution
         target: VE-081
+
+  - id: VE-082
+    type: verification-execution
+    title: "Security-floor run (VER-101): advisory_floor on the release lockfile, planted raised floor, cargo deny"
+    status: implemented
+    fields:
+      environment: macOS arm64, rustc 1.100.0, nice -n 19; cargo-deny 0.19.0
+      executor: local
+      timestamp: 2026-12-09 19:45:39+00:00
+      version: 86104e2 + release/v0.38.2
+    links:
+      - type: traces-to
+        target: TR-101
+
+  - id: VV-160
+    type: verification-verdict
+    title: "VER-101 pass: the release lockfile meets the serde_json 1.0.157 floor"
+    status: implemented
+    fields:
+      evidence: "cargo test -p ordeal-recheck --test advisory_floor: 2 passed with serde_json 1.0.157 locked; floor planted at 1.0.158: 2 failed ('serde_json 1.0.157 is below 1.0.158'); cargo deny check advisories: ok (on #368's lockfile)"
+      verdict: pass
+    links:
+      - type: result-of
+        target: VER-101
+      - type: part-of-execution
+        target: VE-082

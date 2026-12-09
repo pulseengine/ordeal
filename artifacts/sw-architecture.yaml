@@ -423,6 +423,8 @@ artifacts:
         target: TR-055
       - type: allocated-from
         target: TR-076
+      - type: allocated-from
+        target: TR-101
   - id: ARC-014
     type: sw-arch-component
     title: ordeal-verification-infrastructure (Lean regeneration, Kani tiers, fuzzing, differentials, gates)

@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.2] - 2026-12-09
+
+A security patch. **The v0.38.1 lockfile holds serde_json 1.0.154, which
+RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659 (published
+2026-12-06) cover;** 0.38.2 locks 1.0.157. serde_json reaches the shipped
+binaries through ordeal-cert's `json` feature: `ordeal-recheck` and the
+CLI's certificate bundles. The default library build has no dependencies
+and is not affected. Verdicts, certificates and the crates' API are
+unchanged. The rest is CI and tooling: a WASI 0.3 canary, the Python claim
+gate retired for its Rust port, the Z3 differential on z3 0.25, and the
+broken Bazel `--config=wasm` removed.
+
+Falsification: this release is wrong if `cargo deny check advisories` on
+the v0.38.2 tag's `Cargo.lock` reports any of the three advisories, or if
+an 0.38.2 crate resolves serde_json below 1.0.157 under `--locked`.
+
+### Security
+
+- **serde_json 1.0.154 → 1.0.157 (#368)** for RUSTSEC-2026-0649, -0650 and
+  -0659, in `Cargo.lock`, `fuzz/Cargo.lock` and `MODULE.bazel.lock`. A new
+  test, `crates/ordeal-recheck/tests/advisory_floor.rs` (TR-101, VER-101),
+  holds the workspace lockfile at or above a ledger of security floors and
+  fails when a floor is raised above the locked version.
+
+### Changed
+
+- **Z3 differential on z3 0.25 (#366).** The off-by-default `oracle`
+  feature reads Z3's error through `Solver::load_smtlib2`, which now returns
+  it, so the direct `z3-sys` dependency is gone. The default build is
+  unchanged.
+
 ### Added
 
 - **WASI 0.3 canary (advisory).** A new CI job builds `ordeal.wasm` for
@@ -2619,7 +2650,8 @@ Z3 on the same query.
   - Minimal CLI printing the version and roadmap status notice.
   - Documentation: README, ARCHITECTURE, ROADMAP, AGENTS, CLAUDE.
 
-[Unreleased]: https://github.com/pulseengine/ordeal/compare/v0.38.1...HEAD
+[Unreleased]: https://github.com/pulseengine/ordeal/compare/v0.38.2...HEAD
+[0.38.2]: https://github.com/pulseengine/ordeal/releases/tag/v0.38.2
 [0.38.1]: https://github.com/pulseengine/ordeal/releases/tag/v0.38.1
 [0.38.0]: https://github.com/pulseengine/ordeal/releases/tag/v0.38.0
 [0.37.0]: https://github.com/pulseengine/ordeal/releases/tag/v0.37.0
