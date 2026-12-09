@@ -30,6 +30,10 @@ an 0.38.2 crate resolves serde_json below 1.0.157 under `--locked`.
   test, `crates/ordeal-recheck/tests/advisory_floor.rs` (TR-101, VER-101),
   holds the workspace lockfile at or above a ledger of security floors and
   fails when a floor is raised above the locked version.
+- **serde, serde_core and serde_derive 1.0.229 → 1.0.230.** 1.0.229 was
+  yanked from crates.io after #368's CI run, which turns the blocking cargo-deny
+  advisories step red. Moved in `Cargo.lock`, `fuzz/Cargo.lock`,
+  `tools/claim-check/Cargo.lock` and `MODULE.bazel.lock`.
 
 ### Changed
 
