@@ -1939,3 +1939,17 @@ artifacts:
     links:
       - type: verifies
         target: TR-099
+
+  - id: VER-101
+    type: sw-verification
+    title: The release lockfile meets every security floor; a raised floor is refused (TR-101)
+    status: verified
+    release: v0.38.2
+    tags: [supply-chain, security, advisory]
+    fields:
+      coverage: serde_json floor 1.0.157 against the workspace Cargo.lock; non-vacuity assert that each floored crate is locked; planted 1.0.154 lock text refused
+      method: automated-test
+      steps: "run: cargo test -p ordeal-recheck --test advisory_floor; CI Test job (cargo nextest over the workspace)"
+    links:
+      - type: verifies
+        target: TR-101

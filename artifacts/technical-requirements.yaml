@@ -2455,3 +2455,21 @@ artifacts:
         target: SYS-006
       - type: allocated-to
         target: ARC-010
+
+  - id: TR-101
+    type: sw-req
+    title: The shipped lockfile stays at or above every RustSec security floor
+    status: verified
+    release: v0.38.2
+    description: "RUSTSEC-2026-0649, -0650 and -0659 (published 2026-12-06) cover serde_json below 1.0.157, which the v0.38.1 lockfile held (1.0.154). serde_json is in the shipped closure through ordeal-cert's json feature (ordeal-recheck, the cert-bundle CLI). Requirement: every shipped release locks each crate at or above the first patched version of any RustSec advisory it once matched; the floors are a ledger that is raised, never lowered. Effect: behaviour (the advisory's crate version changes). PR #368."
+    tags: [supply-chain, security, advisory]
+    fields:
+      effect: behaviour
+      priority: must
+      req-type: constraint
+      verification-criteria: advisory_floor passes on the release lockfile; a floor raised above the locked version fails it; cargo deny check advisories reports ok.
+    links:
+      - type: derives-from
+        target: SYS-005
+      - type: allocated-to
+        target: ARC-013
