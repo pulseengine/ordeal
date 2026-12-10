@@ -4,18 +4,21 @@
 Every job in .github/workflows/ whose runs-on names `self-hosted` must use
 exactly the fail-closed form
 
-  ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON('[...]') || 'ubuntu-24.04' }}
+  ${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)) && fromJSON('[...]') || 'ubuntu-24.04' }}
 
-so the self-hosted labels are chosen only for a non-PR event or a PR whose
-head repository is this one; anything else (a fork, a deleted fork whose
+so the self-hosted labels are chosen only for an allowlist of trusted
+events: a push, or a PR whose head repository is this one. Every other event
+(merge_group, schedule, workflow_dispatch, a fork PR, a deleted fork whose
 head.repo is null) falls to the hosted runner. Rejected:
+  - the earlier denylist form `event_name != 'pull_request' || <same-repo>`,
+    which chose self-hosted for every event that is not pull_request;
   - a plain self-hosted label (list or string);
   - the fail-open form `head.repo.fork && 'ubuntu-latest' || [...]`, which
     picks self-hosted whenever .fork is not true, including a null head.repo;
   - any self-hosted job in a workflow with a trigger outside TRUSTED. The
-    expression trusts every event that is not `pull_request`, so a trigger a
-    fork can cause under another name (pull_request_target, workflow_run,
-    issue_comment, pull_request_review*, ...) would reach the runner;
+    allowlist form already sends such triggers to the hosted runner; this
+    stays as a second layer against a later edit of the form
+    (pull_request_target, workflow_run, issue_comment, pull_request_review*);
   - no self-hosted job at all, so the check never passes having compared
     nothing (delete it if ordeal stops using self-hosted runners);
   - a floating `ubuntu-latest` anywhere a job's runner is chosen (plain,
@@ -31,8 +34,8 @@ import sys
 import yaml
 
 FORM = re.compile(
-    r"^\$\{\{ \(github\.event_name != 'pull_request' \|\| "
-    r"github\.event\.pull_request\.head\.repo\.full_name == github\.repository\) && "
+    r"^\$\{\{ \(github\.event_name == 'push' \|\| \(github\.event_name == 'pull_request' && "
+    r"github\.event\.pull_request\.head\.repo\.full_name == github\.repository\)\) && "
     r"fromJSON\('\[[^\]]*\"self-hosted\"[^\]]*\]'\) \|\| 'ubuntu-\d+\.\d+' \}\}$"
 )
 MATRIX_REF = re.compile(r"^\$\{\{\s*(fromJSON\()?matrix\.([A-Za-z0-9_-]+)\)?\s*\}\}$")
@@ -131,9 +134,12 @@ def check(wfdir):
     return seen, bad
 
 
-GOOD = ("${{ (github.event_name != 'pull_request' || "
-        "github.event.pull_request.head.repo.full_name == github.repository) && "
+GOOD = ("${{ (github.event_name == 'push' || (github.event_name == 'pull_request' && "
+        "github.event.pull_request.head.repo.full_name == github.repository)) && "
         "fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"light\"]') || 'ubuntu-24.04' }}")
+DENYLIST = ("${{ (github.event_name != 'pull_request' || "
+            "github.event.pull_request.head.repo.full_name == github.repository) && "
+            "fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"light\"]') || 'ubuntu-24.04' }}")
 FAIL_OPEN = ("${{ github.event.pull_request.head.repo.fork && 'ubuntu-24.04' || "
              "fromJSON('[\"self-hosted\",\"linux\",\"x64\",\"light\"]') }}")
 
@@ -154,6 +160,8 @@ def self_test():
         ("plain label list -> fails", "x.yml", wf(["push"], ["self-hosted", "linux", "x64", "light"]), True),
         ("plain label string -> fails", "x.yml", wf(["push"], "self-hosted"), True),
         ("fail-open fork form -> fails", "x.yml", wf(["push", "pull_request"], FAIL_OPEN), True),
+        ("earlier denylist form -> fails", "x.yml",
+         wf(["push", "pull_request", "merge_group"], DENYLIST), True),
         ("unguarded job in a .yaml file -> fails", "x.yaml", wf(["push"], ["self-hosted"]), True),
         ("no self-hosted job -> fails", "x.yml", wf(["push"], "ubuntu-24.04"), True),
         ("self-hosted runner from strategy.matrix -> fails", "x.yml", yaml.safe_dump({
