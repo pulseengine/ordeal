@@ -538,6 +538,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Install Nix (flakes)
         uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+        # The action pin does not pin Nix: unpinned it fetches the floating
+        # "stable" installer. v3.25.0 (2026-12-11) changed the store database
+        # schema, and restoring the cached store failed ("table ValidPaths has
+        # 9 columns but 10 values"). Bumping this tag means a cold store, so
+        # bump the cache key in the next step with it.
+        with:
+          source-tag: v3.24.5
       # Cache the /nix/store so the cold Charon(OCaml)+Aeneas build (~15+ min)
       # only happens when the pinned toolchain revisions change.
       # The key hashes the pins AND regen.sh: cache-nix-action skips saving
