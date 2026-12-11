@@ -1953,3 +1953,18 @@ artifacts:
     links:
       - type: verifies
         target: TR-101
+
+  - id: VER-102
+    type: sw-verification
+    title: A deadline shorter than the lowering alone answers Unknown within the stated slack; a generous one keeps every verdict (TR-102)
+    status: implemented
+    release: v0.39.0
+    description: "crates/ordeal/src/deadline_tests.rs: deadline_bounds_sliver_elimination_and_lowering (50x50 symbolic store chain, >1M clauses), deadline_bounds_core_lowering (one assertion, two 40-factor 32-bit multiplier chains), generous_deadline_keeps_every_verdict (core Unsat, sliver Unsat, sliver Sat; asserts the clock was read), every_expiry_point_is_unknown_or_a_checked_verdict (deadline swept across the call). Each bounded test measures the unbounded lowering L on the machine it runs on, sets the deadline to L/4 and asserts Unknown within L/4 + max(L/2, 100 ms). On origin/main the sliver leg took 1.63 s for a 100 ms deadline. Also solver::tests::deadline_zero_decides_only_what_needs_no_clock and the deadline::tests clock unit tests."
+    tags: [api, deadline, liveness]
+    fields:
+      coverage: sliver and core bounded entry points; expiry in elimination, lowering, hint pass, load, descent, backtrack and gate; generous deadlines for Sat and certified Unsat
+      method: automated-test
+      steps: "run: cargo test -p ordeal --lib deadline"
+    links:
+      - type: verifies
+        target: TR-102

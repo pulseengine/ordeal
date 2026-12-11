@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **A deadline bounds the whole call, not only the search (#375, TR-102,
+  VER-102).** `Solver::check_with_deadline` and
+  `Solver::check_sliver_with_deadline` read the clock only in the SAT
+  search, so array elimination, lowering, bit-blasting, Tseitin and loading
+  the clause database ran unbounded first: on a 50 × 50 symbolic
+  store-chain query (1.7 M clauses) a 100 ms deadline returned after
+  1.63 s (debug build). Every phase now charges one clock, read once per
+  4096 units of work (an extended node lowered, a raw AIG gate hinted, a
+  clause loaded, a literal propagated, a variable popped or unassigned),
+  and an expired clock is `Unknown`, as a search timeout always was. The
+  same query now answers within 1 to 3 ms of a deadline that lands in
+  elimination, lowering or the hint pass; measured across a sweep of
+  deadlines over the whole call (debug build), the overrun is at most
+  65 ms in lowering and search, the size of one trusted kernel pass
+  (`compact`, `tseitin`) plus freeing the 1.7 M-clause formula, and at most
+  230 ms when the deadline passes during the trusted re-check of an
+  already-decided verdict, which then completes and is returned. The
+  tests assert `Unknown` within `t + max(L/2, 100 ms)` where `L` is the
+  lowering alone, measured in the test, and `t = L/4`. Overhead with a
+  generous deadline: within 1 % of the unbounded call (50 × 50 store
+  chain, median of 5: 2.525 s against 2.509 s). The unbounded entry points
+  never read the clock; the hint pass now sizes its hash table up front,
+  which removed tens-of-milliseconds rehash stalls and made the unbounded
+  50 × 50 call faster than on v0.38.2 (2.51 s against 2.75 s, debug). Behaviour change: a deadline
+  of 0 ms now decides only a query whose whole pipeline stays under one
+  clock stride; canonicalized `a*b != b*a` at 32 bits, root-decided after
+  blasting the multiplier, is `Unknown` at 0 ms and decided under any
+  realistic deadline.
+
 ## [0.38.2] - 2026-12-09
 
 A security patch. **The v0.38.1 lockfile holds serde_json 1.0.154, which

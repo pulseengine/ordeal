@@ -47,6 +47,8 @@ artifacts:
         target: FEAT-014
       - type: allocated-from
         target: TR-023
+      - type: allocated-from
+        target: TR-102
   - id: ARC-002
     type: sw-arch-component
     title: ordeal-term (QF_BV term graph and preprocessing)

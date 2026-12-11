@@ -2473,3 +2473,21 @@ artifacts:
         target: SYS-005
       - type: allocated-to
         target: ARC-013
+
+  - id: TR-102
+    type: sw-req
+    title: "A check deadline bounds the whole call: array elimination, lowering, bit-blasting and search"
+    status: implemented
+    release: v0.39.0
+    description: "Solver::check_with_deadline and Solver::check_sliver_with_deadline timed only the SAT search; array elimination (reads x stores + reads^2/2), lowering to the term DAG, bit-blasting, Tseitin and loading the clause database all ran before the clock was first read, so a query whose lowering alone exceeded the deadline overran it by the whole lowering (issue #375, filed by loom: 1.63 s for a 100 ms deadline on a 50x50 store-chain query in a debug build). Requirement: the deadline bounds the whole bounded call; when it passes in any phase the result is Unknown, exactly as a search timeout, never a Sat or an Unsat the trusted gate has not accepted. The clock is read at coarse granularity (once per 4096 units of work) so the overhead is negligible; single calls into the trusted kernel (encode, compact, tseitin, the re-check of a verdict) are consulted before and run to completion, and the stated slack is measured. The unbounded entry points are unchanged. Effect: behaviour. Issue #375."
+    tags: [api, deadline, liveness, loom]
+    fields:
+      effect: behaviour
+      priority: should
+      req-type: functional
+      verification-criteria: A test sizes a sliver query and a core query so that their lowering alone exceeds the deadline (measured in the test, deadline a quarter of it) and asserts Unknown within the deadline plus the stated slack; a generous deadline returns the unbounded verdict (re-checked certificate for Unsat) with the clock demonstrably read; a deadline swept across the call never yields a wrong or unchecked verdict.
+    links:
+      - type: derives-from
+        target: SYS-006
+      - type: allocated-to
+        target: ARC-001

@@ -65,6 +65,9 @@ pub mod cnf;
 /// for `blast_kernel::compact`. Untrusted glue; not API.
 #[doc(hidden)]
 pub mod dag;
+pub(crate) mod deadline;
+#[cfg(test)]
+mod deadline_tests;
 pub mod eval;
 pub mod layout;
 pub mod lowering;

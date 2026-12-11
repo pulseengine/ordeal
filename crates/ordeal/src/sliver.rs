@@ -27,6 +27,7 @@
 //! bit-blasting rule" invariant is preserved by construction — the sliver
 //! is sound *because* it never reaches the blaster, only the core does.
 
+use crate::deadline::{Clock, Expired};
 use crate::eval::{self, EvalError};
 use crate::term::{BoolTerm, BvTerm, Sort};
 use ordeal_lrat::ExtNode;
@@ -171,6 +172,30 @@ pub enum SliverError {
     },
 }
 
+/// Why a bounded elimination stopped (crate-internal, #375): the query is
+/// out of the sliver, or the call's deadline passed part-way. Both end a
+/// bounded `Solver` call in `Unknown`; only the first is a refusal a caller
+/// of [`crate::Solver::from_sliver`] sees.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Halt {
+    /// Out of the sliver.
+    Refused(SliverError),
+    /// The deadline passed.
+    Expired,
+}
+
+impl From<SliverError> for Halt {
+    fn from(e: SliverError) -> Self {
+        Halt::Refused(e)
+    }
+}
+
+impl From<Expired> for Halt {
+    fn from(_: Expired) -> Self {
+        Halt::Expired
+    }
+}
+
 /// Eliminate the sliver into a pure-core conjunction (DES-014/015/016).
 ///
 /// Returns the lowered [`BoolTerm`] assertions (the read-over-write
@@ -277,44 +302,60 @@ pub fn flatten_ext(assertions: &[ExtBoolTerm]) -> Result<ExtQuery, SliverError> 
 /// image of every `select` and call. One traversal assigns the extended
 /// node ids and lowers, so the two never disagree on which node is which.
 pub fn lower_ext(assertions: &[ExtBoolTerm]) -> Result<SliverTrace, SliverError> {
-    let mut low = Lowering::default();
-    for a in assertions {
-        names_bool(a, &mut low.taken);
+    match lower_ext_until(assertions, &mut Clock::unbounded()) {
+        Ok(trace) => Ok(trace),
+        Err(Halt::Refused(e)) => Err(e),
+        Err(Halt::Expired) => unreachable!("an unbounded clock never expires"),
     }
-    let mut out = Vec::with_capacity(assertions.len());
-    for a in assertions {
-        let (core, id) = low.lower_bool(a)?;
-        out.push(core);
-        low.ext.roots.push(id);
-    }
-    out.extend(low.array_congruence());
-    out.extend(low.congruence());
-    #[cfg(test)]
-    if hooks::dropping_last_congruence() && out.len() > assertions.len() {
-        // The negative control of TR-072: a lowering that forgets one
-        // congruence clause — the core, the DAG and the CNF all agree on
-        // the forgetful lowering, so only the trusted sliver check can
-        // catch it (by the root count it expects).
-        out.pop();
-    }
-    let read_sites = low
-        .reads
-        .iter()
-        .map(|r| (r.var_name.clone(), r.array.clone(), r.index.clone()))
-        .collect();
-    let ExtFlat {
-        nodes,
-        bits,
-        side,
-        roots,
-        vars,
-        arrays,
-        funcs,
-        lowered,
-        ..
-    } = low.ext;
-    Ok(SliverTrace {
-        ext: ExtQuery {
+}
+
+/// [`lower_ext`] under a deadline (#375): the elimination charges `clock`
+/// once per extended node it lowers (a `select` re-lowers the store chain
+/// beneath it, so this is the reads × stores term) and once per congruence
+/// pair (the reads² / 2 term), and stops with [`Halt::Expired`] once the
+/// deadline passes. `clock` keeps the work charged, for the phases after.
+pub(crate) fn lower_ext_until(
+    assertions: &[ExtBoolTerm],
+    clock: &mut Clock,
+) -> Result<SliverTrace, Halt> {
+    let mut low = Lowering {
+        clock: *clock,
+        ..Lowering::default()
+    };
+    let trace = low.run(assertions);
+    *clock = low.clock;
+    trace
+}
+
+impl Lowering {
+    /// The body of [`lower_ext_until`] on a fresh elimination state.
+    fn run(&mut self, assertions: &[ExtBoolTerm]) -> Result<SliverTrace, Halt> {
+        let low = self;
+        for a in assertions {
+            names_bool(a, &mut low.taken);
+        }
+        let mut out = Vec::with_capacity(assertions.len());
+        for a in assertions {
+            let (core, id) = low.lower_bool(a)?;
+            out.push(core);
+            low.ext.roots.push(id);
+        }
+        out.extend(low.array_congruence()?);
+        out.extend(low.congruence()?);
+        #[cfg(test)]
+        if hooks::dropping_last_congruence() && out.len() > assertions.len() {
+            // The negative control of TR-072: a lowering that forgets one
+            // congruence clause — the core, the DAG and the CNF all agree on
+            // the forgetful lowering, so only the trusted sliver check can
+            // catch it (by the root count it expects).
+            out.pop();
+        }
+        let read_sites = low
+            .reads
+            .iter()
+            .map(|r| (r.var_name.clone(), r.array.clone(), r.index.clone()))
+            .collect();
+        let ExtFlat {
             nodes,
             bits,
             side,
@@ -322,15 +363,28 @@ pub fn lower_ext(assertions: &[ExtBoolTerm]) -> Result<SliverTrace, SliverError>
             vars,
             arrays,
             funcs,
-        },
-        lowered: Lowered {
-            assertions: out,
-            reads: low.read_trace,
-            calls: low.call_trace,
-            read_sites,
-        },
-        images: lowered,
-    })
+            lowered,
+            ..
+        } = std::mem::take(&mut low.ext);
+        Ok(SliverTrace {
+            ext: ExtQuery {
+                nodes,
+                bits,
+                side,
+                roots,
+                vars,
+                arrays,
+                funcs,
+            },
+            lowered: Lowered {
+                assertions: out,
+                reads: std::mem::take(&mut low.read_trace),
+                calls: std::mem::take(&mut low.call_trace),
+                read_sites,
+            },
+            images: lowered,
+        })
+    }
 }
 
 /// The test-only hook of the TR-072 negative control: a lowering that
@@ -681,6 +735,8 @@ struct Lowering {
     call_sigs: BTreeMap<String, (Vec<u32>, u32)>,
     /// Call provenance in creation order (for [`Lowered::calls`]).
     call_trace: Vec<(String, String, Vec<BvTerm>, Sort)>,
+    /// The deadline of a bounded call (#375); unbounded by default.
+    clock: Clock,
 }
 
 impl Lowering {
@@ -701,13 +757,14 @@ impl Lowering {
     /// Lower an extended boolean term to a pure-core [`BoolTerm`] and
     /// flatten it: the lowered term and its extended node (TR-072 — one
     /// walk does both, so the ids and the lowering never disagree).
-    fn lower_bool(&mut self, t: &ExtBoolTerm) -> Result<(BoolTerm, usize), SliverError> {
+    fn lower_bool(&mut self, t: &ExtBoolTerm) -> Result<(BoolTerm, usize), Halt> {
+        self.clock.tick()?;
         type Pair = (Box<BvTerm>, Box<BvTerm>);
         let cmp = |this: &mut Self,
                    a: &ExtBvTerm,
                    b: &ExtBvTerm,
                    mk: fn(usize, usize) -> DagNode|
-         -> Result<(Pair, usize), SliverError> {
+         -> Result<(Pair, usize), Halt> {
             let (la, ia) = this.lower_bv(a)?;
             let (lb, ib) = this.lower_bv(b)?;
             let id = this.ext.push(ExtNode::Core(mk(ia, ib)), None);
@@ -777,7 +834,8 @@ impl Lowering {
     /// Lower an extended bitvector term to a pure-core [`BvTerm`],
     /// eliminating any `select`/`pure_call` beneath it, and flatten it:
     /// the lowered term and its extended node.
-    fn lower_bv(&mut self, t: &ExtBvTerm) -> Result<(BvTerm, usize), SliverError> {
+    fn lower_bv(&mut self, t: &ExtBvTerm) -> Result<(BvTerm, usize), Halt> {
+        self.clock.tick()?;
         Ok(match t {
             ExtBvTerm::Core(bv) => {
                 let id = self.ext.core_bv(bv);
@@ -826,13 +884,13 @@ impl Lowering {
     }
 
     /// Lower a lifted core operation, recursing into extended children.
-    fn lower_op(&mut self, op: &ExtOp) -> Result<(BvTerm, usize), SliverError> {
+    fn lower_op(&mut self, op: &ExtOp) -> Result<(BvTerm, usize), Halt> {
         type Pair = (Box<BvTerm>, Box<BvTerm>);
         let bin = |this: &mut Self,
                    a: &ExtBvTerm,
                    b: &ExtBvTerm,
                    mk: fn(usize, usize) -> DagNode|
-         -> Result<(Pair, usize), SliverError> {
+         -> Result<(Pair, usize), Halt> {
             let (la, ia) = this.lower_bv(a)?;
             let (lb, ib) = this.lower_bv(b)?;
             let id = this.ext.push(ExtNode::Core(mk(ia, ib)), None);
@@ -1000,7 +1058,7 @@ impl Lowering {
         j: &BvTerm,
         levels: &mut Vec<(usize, usize)>,
         needed: bool,
-    ) -> Result<(Option<BvTerm>, usize), SliverError> {
+    ) -> Result<(Option<BvTerm>, usize), Halt> {
         match array {
             ArrayTerm::Var { name } => {
                 let aid = self.ext.array_id(name);
@@ -1023,7 +1081,7 @@ impl Lowering {
                     .width
                     != 8
                 {
-                    return Err(SliverError::BadArraySort);
+                    return Err(SliverError::BadArraySort.into());
                 }
                 levels.push((ii, iv));
                 let hit = matches!((as_const(&i), as_const(j)), (Some(a), Some(b)) if a == b);
@@ -1092,13 +1150,13 @@ impl Lowering {
     /// Lower an array index and require it to be BV32. The value may be
     /// symbolic: a non-constant index is no longer an error (TR-028).
     /// A non-BV32 index is [`SliverError::BadArraySort`].
-    fn lower_index(&mut self, index: &ExtBvTerm) -> Result<(BvTerm, usize), SliverError> {
+    fn lower_index(&mut self, index: &ExtBvTerm) -> Result<(BvTerm, usize), Halt> {
         let (lowered, id) = self.lower_bv(index)?;
         let w = eval::bv_sort(&lowered)
             .map_err(|_| SliverError::BadArraySort)?
             .width;
         if w != 32 {
-            return Err(SliverError::BadArraySort);
+            return Err(SliverError::BadArraySort.into());
         }
         Ok((lowered, id))
     }
@@ -1107,12 +1165,7 @@ impl Lowering {
     /// result variable (memoized per identical site) and register it so
     /// congruence can be emitted. Arity/sorts must be consistent across all
     /// sites of `name`, else [`SliverError::InconsistentCall`].
-    fn ackermann(
-        &mut self,
-        name: &str,
-        args: Vec<BvTerm>,
-        sort: Sort,
-    ) -> Result<BvTerm, SliverError> {
+    fn ackermann(&mut self, name: &str, args: Vec<BvTerm>, sort: Sort) -> Result<BvTerm, Halt> {
         let widths = args
             .iter()
             .map(|a| eval::bv_sort(a).map(|s| s.width))
@@ -1125,7 +1178,8 @@ impl Lowering {
             Some(prev) if *prev != sig => {
                 return Err(SliverError::InconsistentCall {
                     name: name.to_string(),
-                });
+                }
+                .into());
             }
             None => {
                 self.call_sigs.insert(name.to_string(), sig);
@@ -1178,11 +1232,12 @@ impl Lowering {
     /// array), which is the order the trusted check enumerates them in
     /// (TR-072, `kernel::sliver_kernel::array_cong`): the check computes
     /// the expected roots, it is not told them.
-    fn array_congruence(&self) -> Vec<BoolTerm> {
+    fn array_congruence(&mut self) -> Result<Vec<BoolTerm>, Expired> {
         let mut out = Vec::new();
         let reads = &self.reads;
         for i in 0..reads.len() {
             for j in (i + 1)..reads.len() {
+                self.clock.tick()?;
                 let (a, b) = (&reads[i], &reads[j]);
                 if a.array != b.array {
                     continue;
@@ -1199,7 +1254,7 @@ impl Lowering {
                 ));
             }
         }
-        out
+        Ok(out)
     }
 
     /// Emit the Ackermann congruence constraints: for every pair of distinct
@@ -1208,11 +1263,12 @@ impl Lowering {
     /// and arity-0 collapses to a single variable), which is why an empty
     /// antecedent never arises here. Pairs in creation order (`p < q`, one
     /// function), the trusted check's table order (TR-072).
-    fn congruence(&self) -> Vec<BoolTerm> {
+    fn congruence(&mut self) -> Result<Vec<BoolTerm>, Expired> {
         let mut out = Vec::new();
         let sites = &self.sites;
         for i in 0..sites.len() {
             for j in (i + 1)..sites.len() {
+                self.clock.tick()?;
                 let (a, b) = (&sites[i], &sites[j]);
                 if a.name != b.name || a.args.len() != b.args.len() {
                     continue; // another function, or an arity mismatch (rejected earlier)
@@ -1232,7 +1288,7 @@ impl Lowering {
                 });
             }
         }
-        out
+        Ok(out)
     }
 }
 
