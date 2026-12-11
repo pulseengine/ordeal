@@ -3766,3 +3766,29 @@ artifacts:
         target: VER-102
       - type: part-of-execution
         target: VE-083
+
+  - id: VE-084
+    type: verification-execution
+    title: seam-check --block on SEAM-LOOM-ORDEAL-001 (VER-103)
+    status: implemented
+    fields:
+      environment: macOS arm64; Rust seam-check from pulseengine.eu tools/seam-check @ 6e7652e; seam-check.py from the same commit, PyYAML 6.0.3
+      executor: local
+      timestamp: 2026-12-11 22:08:02+00:00
+      version: 4748561 + feat/375-whole-call-deadline
+    links:
+      - type: traces-to
+        target: SEAM-LOOM-ORDEAL-001
+
+  - id: VV-162
+    type: verification-verdict
+    title: "VER-103 pass: the loom-ordeal seam block parses and passes both seam-check implementations"
+    status: implemented
+    fields:
+      evidence: "seam-check --block on the block text: Rust tools/seam-check PASS loom-ordeal/ordeal-decides, exit 0; seam-check.py PASS, exit 0. The interface symbols pub fn check_with_deadline( and pub fn check_sliver_with_deadline( occur in crates/ordeal/src/solver.rs (grep count 2). The --party run against the default branch is pending until the store is listed in seam-stores.txt."
+      verdict: pass
+    links:
+      - type: result-of
+        target: VER-103
+      - type: part-of-execution
+        target: VE-084

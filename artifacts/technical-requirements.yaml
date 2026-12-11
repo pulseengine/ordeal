@@ -2491,3 +2491,5 @@ artifacts:
         target: SYS-006
       - type: allocated-to
         target: ARC-001
+      - type: derives-from
+        target: SEAM-LOOM-ORDEAL-001

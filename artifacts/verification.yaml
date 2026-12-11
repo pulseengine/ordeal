@@ -1968,3 +1968,17 @@ artifacts:
     links:
       - type: verifies
         target: TR-102
+
+  - id: VER-103
+    type: sys-verification
+    title: seam-check on the loom-ordeal/ordeal-decides block
+    status: approved
+    release: v0.39.0
+    description: "Checks the seam block in SEAM-LOOM-ORDEAL-001 against the fleet seam schema and against ordeal: the block parses strictly, and every interface symbol it names exists in crates/ordeal/src/solver.rs."
+    tags: [seam, loom]
+    fields:
+      method: automated-test
+      steps: "run: seam-check --block on the SEAM-LOOM-ORDEAL-001 description (Rust tools/seam-check and seam-check.py, both exit 0); after the store is listed, seam-check --party pulseengine/ordeal"
+    links:
+      - type: verifies
+        target: SEAM-LOOM-ORDEAL-001
