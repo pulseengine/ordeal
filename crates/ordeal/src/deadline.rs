@@ -1,0 +1,164 @@
+//! The wall-clock deadline of one bounded call (issue #375, crate-internal).
+//!
+//! [`crate::Solver::check_with_deadline`] and
+//! [`crate::Solver::check_sliver_with_deadline`] promise that the deadline
+//! bounds the WHOLE call: array elimination, lowering to the term DAG,
+//! bit-blasting, Tseitin, loading the clause database and the search. Each
+//! of those phases carries one [`Clock`] and charges it with the work it has
+//! done; the clock reads the system time only once every [`STRIDE`] units,
+//! so the cost of looking is negligible next to the work between looks.
+//!
+//! An expired clock is [`Expired`], an error every phase propagates to the
+//! public entry points, which turn it into `CheckResult::Unknown` — sound
+//! by construction (no verdict is claimed), and never an unchecked `Unsat`
+//! or `Sat`. A call without a deadline carries [`Clock::unbounded`], which
+//! never reads the time and never expires: the unbounded entry points are
+//! unchanged.
+//!
+//! What a clock cannot interrupt is a single call into the trusted
+//! `ordeal-lrat` kernel (`encode`, `compact`, `tseitin`, and the trusted
+//! re-check that gates every verdict): those run to completion once
+//! started, and the clock is consulted before each. They are linear in the
+//! query, and their cost is part of the slack the tests measure.
+
+use std::time::Instant;
+
+/// Work units between two reads of the system clock. A unit is one cheap
+/// step of a phase (a term node lowered, an AIG gate hinted, a clause
+/// loaded, a literal propagated): a few nanoseconds to a few microseconds,
+/// so a stride is well under a millisecond of work while the clock read it
+/// amortizes is tens of nanoseconds.
+pub(crate) const STRIDE: u64 = 4096;
+
+/// The deadline passed: the call must answer `Unknown`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Expired;
+
+/// A deadline and the work charged against it since the last look.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Clock {
+    at: Option<Instant>,
+    /// Units charged since the clock was last read.
+    pending: u64,
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Clock::unbounded()
+    }
+}
+
+impl Clock {
+    /// No deadline: [`Clock::charge`] and [`Clock::check`] always succeed
+    /// without reading the time.
+    pub(crate) fn unbounded() -> Self {
+        Clock {
+            at: None,
+            pending: 0,
+        }
+    }
+
+    /// A deadline at `at`.
+    pub(crate) fn until(at: Instant) -> Self {
+        Clock {
+            at: Some(at),
+            pending: 0,
+        }
+    }
+
+    /// Charge `units` of work; once [`STRIDE`] units have accumulated, read
+    /// the time and fail if the deadline has passed. A call whose whole
+    /// work stays under one stride never reads the time, so a query small
+    /// enough to decide outright is decided under any deadline.
+    #[inline]
+    pub(crate) fn charge(&mut self, units: u64) -> Result<(), Expired> {
+        let Some(at) = self.at else {
+            return Ok(());
+        };
+        self.pending = self.pending.saturating_add(units);
+        if self.pending < STRIDE {
+            return Ok(());
+        }
+        self.pending = 0;
+        #[cfg(test)]
+        reads::bump();
+        if Instant::now() >= at {
+            Err(Expired)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Charge one unit.
+    #[inline]
+    pub(crate) fn tick(&mut self) -> Result<(), Expired> {
+        self.charge(1)
+    }
+
+    /// Read the time now, regardless of the work charged (the SAT search's
+    /// per-conflict site, where a conflict analysis dwarfs the read).
+    #[inline]
+    pub(crate) fn check(&mut self) -> Result<(), Expired> {
+        let Some(at) = self.at else {
+            return Ok(());
+        };
+        #[cfg(test)]
+        reads::bump();
+        if Instant::now() >= at {
+            Err(Expired)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// How many times this thread read the clock (test builds only): the
+/// non-vacuity check that a bounded test really ran the clocked phases.
+#[cfg(test)]
+pub(crate) mod reads {
+    use std::cell::Cell;
+
+    thread_local! {
+        static READS: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(super) fn bump() {
+        READS.with(|c| c.set(c.get() + 1));
+    }
+
+    /// Clock reads on this thread so far.
+    pub(crate) fn count() -> u64 {
+        READS.with(|c| c.get())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn unbounded_never_expires() {
+        let mut c = Clock::unbounded();
+        assert_eq!(c.charge(u64::MAX), Ok(()));
+        assert_eq!(c.check(), Ok(()));
+    }
+
+    #[test]
+    fn a_passed_deadline_is_seen_once_a_stride_is_charged() {
+        let mut c = Clock::until(Instant::now() - Duration::from_millis(1));
+        // Under one stride the time is not read: small work is never cut.
+        assert_eq!(c.charge(STRIDE - 1), Ok(()));
+        assert_eq!(c.tick(), Err(Expired));
+        assert_eq!(c.check(), Err(Expired));
+    }
+
+    #[test]
+    fn a_future_deadline_does_not_expire() {
+        let mut c = Clock::until(Instant::now() + Duration::from_secs(3600));
+        for _ in 0..4 * STRIDE {
+            assert_eq!(c.tick(), Ok(()));
+        }
+        assert_eq!(c.check(), Ok(()));
+    }
+}

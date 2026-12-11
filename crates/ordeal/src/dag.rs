@@ -41,6 +41,7 @@
 //! pins the old digests under the old hints.
 
 use crate::blast_kernel as k;
+use crate::deadline::{Clock, Expired};
 use crate::eval::{self, EvalError};
 use crate::term::{BoolTerm, BvTerm};
 use std::collections::HashMap;
@@ -358,7 +359,7 @@ pub const MUX_FOLD_HINT: usize = crate::query::MUX_FOLD_HINT;
 /// release up to v0.37.0 (`AigOptions::V0_37`). The production lowering
 /// since v0.38.0 is [`fold_hints`].
 pub fn strash_hints(raw: &k::Aig) -> Vec<usize> {
-    hints_with(raw, false)
+    hints_with(raw, false, &mut Clock::unbounded()).expect(UNBOUNDED)
 }
 
 /// [`strash_hints`] plus the fold request [`MUX_FOLD_HINT`] on every gate
@@ -367,8 +368,22 @@ pub fn strash_hints(raw: &k::Aig) -> Vec<usize> {
 /// replaying these hints through `compact` reproduces this function's
 /// arena gate for gate.
 pub fn fold_hints(raw: &k::Aig) -> Vec<usize> {
-    hints_with(raw, true)
+    hints_with(raw, true, &mut Clock::unbounded()).expect(UNBOUNDED)
 }
+
+/// [`fold_hints`] (`mux`) or [`strash_hints`] under a deadline (#375): one
+/// clock tick per raw gate, `Err` once the clock expires — the hint pass
+/// is linear in the raw AIG and the slowest untrusted step of a large
+/// lowering, so a bounded call must be able to stop inside it.
+pub(crate) fn hints_until(
+    raw: &k::Aig,
+    mux: bool,
+    clock: &mut Clock,
+) -> Result<Vec<usize>, Expired> {
+    hints_with(raw, mux, clock)
+}
+
+const UNBOUNDED: &str = "an unbounded clock never expires";
 
 /// How many hints request the mux fold — on hints from [`fold_hints`],
 /// the number of gates `compact` folds away (every request there is one
@@ -377,17 +392,20 @@ pub fn mux_fold_requests(hints: &[usize]) -> usize {
     hints.iter().filter(|h| **h == MUX_FOLD_HINT).count()
 }
 
-fn hints_with(raw: &k::Aig, mux: bool) -> Vec<usize> {
+fn hints_with(raw: &k::Aig, mux: bool, clock: &mut Clock) -> Result<Vec<usize>, Expired> {
     let n = raw.nodes.len();
     let mut hints: Vec<usize> = Vec::with_capacity(n);
     let mut map: Vec<k::Lit> = Vec::with_capacity(n);
     // The compacted arena as `compact` will build it: `mux_fold` reads the
     // operands of the gates already there.
     let mut out = k::aig_new();
-    let mut table: HashMap<(usize, bool, usize, bool), usize> = HashMap::new();
+    // Sized up front (#375): growing it rehashes every entry so far in one
+    // uninterruptible step, tens of milliseconds on a large raw AIG.
+    let mut table: HashMap<(usize, bool, usize, bool), usize> = HashMap::with_capacity(n);
     let f = k::lit_false();
     let t = k::lit_true();
     for (i, nd) in raw.nodes.iter().enumerate() {
+        clock.tick()?;
         let (lit, hint) = match *nd {
             k::Node::False => (f, i),
             k::Node::Input(j) => (k::push_input(&mut out, j), i),
@@ -420,7 +438,7 @@ fn hints_with(raw: &k::Aig, mux: bool) -> Vec<usize> {
         map.push(lit);
         hints.push(hint);
     }
-    hints
+    Ok(hints)
 }
 
 /// Hints that share nothing (`AigOptions::FOLD_ONLY`: folding, no hashing).

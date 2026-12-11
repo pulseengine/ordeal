@@ -27,6 +27,7 @@
 //! that step records the derivation of the empty clause.
 
 use crate::cnf::CnfFormula;
+use crate::deadline::{Clock, Expired};
 use core::cmp::Ordering;
 
 /// The verdict of a SAT solve.
@@ -222,7 +223,7 @@ impl SatSolver {
 
     /// Decide satisfiability of the formula (unbounded — always a verdict).
     pub fn solve(&mut self, formula: &CnfFormula) -> SatResult {
-        self.run(formula, None, None)
+        self.run(formula, None, &mut Clock::unbounded())
             .expect("an unbounded solve always reaches a verdict")
     }
 
@@ -240,7 +241,7 @@ impl SatSolver {
         formula: &CnfFormula,
         max_conflicts: u64,
     ) -> Option<SatResult> {
-        self.run(formula, Some(max_conflicts), None)
+        self.run(formula, Some(max_conflicts), &mut Clock::unbounded())
     }
 
     /// Decide satisfiability under a wall-clock deadline (TR-029, issue #71).
@@ -250,8 +251,12 @@ impl SatSolver {
     /// *millisecond* budget, which a conflict count does not map to. Search is
     /// abandoned once `deadline` passes, returning `None` — no verdict. Any
     /// decided verdict is identical to [`solve`], proof trace intact. The
-    /// deadline is checked at the same per-conflict site as the budget, so a
-    /// query decided by pure propagation is never abandoned.
+    /// deadline is checked at every search conflict (the budget's site) and,
+    /// since #375, also while the clause database loads and between
+    /// decisions, every few thousand clauses or propagated literals — so a
+    /// large formula is abandoned near the deadline even before its first
+    /// conflict. A formula whose load and propagation stay under that
+    /// stride is never abandoned before its first conflict.
     ///
     /// [`solve_with_budget`]: SatSolver::solve_with_budget
     /// [`solve`]: SatSolver::solve
@@ -260,7 +265,18 @@ impl SatSolver {
         formula: &CnfFormula,
         deadline: std::time::Instant,
     ) -> Option<SatResult> {
-        self.run(formula, None, Some(deadline))
+        self.run(formula, None, &mut Clock::until(deadline))
+    }
+
+    /// [`SatSolver::solve_with_deadline`] on a clock a caller already
+    /// charged (#375): the deadline of a whole `Solver` call, whose
+    /// lowering ran on the same clock.
+    pub(crate) fn solve_with_clock(
+        &mut self,
+        formula: &CnfFormula,
+        clock: &mut Clock,
+    ) -> Option<SatResult> {
+        self.run(formula, None, clock)
     }
 
     /// Shared solve entry: `budget` of `None` is unbounded (never `None`
@@ -272,26 +288,41 @@ impl SatSolver {
         &mut self,
         formula: &CnfFormula,
         budget: Option<u64>,
-        deadline: Option<std::time::Instant>,
+        clock: &mut Clock,
     ) -> Option<SatResult> {
         // Tolerate literals above `num_vars` by sizing to whichever is larger.
-        let n = formula
-            .clauses
-            .iter()
-            .flatten()
-            .map(|l| l.unsigned_abs())
-            .max()
-            .unwrap_or(0)
-            .max(formula.num_vars) as usize;
+        // One clock tick per clause (#375): on a large formula this pass and
+        // `reset` below are each tens of milliseconds.
+        let mut max_lit = 0u32;
+        for clause in &formula.clauses {
+            if clock.tick().is_err() {
+                return None;
+            }
+            for l in clause {
+                max_lit = max_lit.max(l.unsigned_abs());
+            }
+        }
+        let n = max_lit.max(formula.num_vars) as usize;
+        // `reset` is one allocation pass over the variables: look first.
+        if clock.charge(n as u64).is_err() {
+            return None;
+        }
         self.reset(n);
-        if !self.load(formula) {
-            return Some(SatResult::Unsat);
+        match self.load(formula, clock) {
+            Ok(true) => {}
+            Ok(false) => return Some(SatResult::Unsat),
+            // The deadline passed while loading: no verdict.
+            Err(Expired) => return None,
         }
-        if let Some(confl) = self.propagate() {
-            self.record_root_conflict(confl);
-            return Some(SatResult::Unsat);
+        match self.propagate(clock) {
+            Ok(Some(confl)) => {
+                self.record_root_conflict(confl);
+                return Some(SatResult::Unsat);
+            }
+            Ok(None) => {}
+            Err(Expired) => return None,
         }
-        self.search(budget, deadline)
+        self.search(budget, clock)
     }
 
     /// The resolution proof recorded so far: one step per learned clause,
@@ -327,9 +358,12 @@ impl SatSolver {
     /// is stored (so DB indices match input indices); tautologies are kept
     /// but never watched, duplicate literals are removed, units are enqueued
     /// at level 0. Returns `false` on an immediate root-level contradiction.
-    fn load(&mut self, formula: &CnfFormula) -> bool {
+    /// `Err` when `clock` expires part-way (#375): the database is then
+    /// incomplete and the caller must not search it.
+    fn load(&mut self, formula: &CnfFormula, clock: &mut Clock) -> Result<bool, Expired> {
         self.n_orig = formula.clauses.len();
         for input in &formula.clauses {
+            clock.tick()?;
             let mut lits: Vec<ILit> = input.iter().map(|&l| ilit(l)).collect();
             lits.sort_unstable();
             lits.dedup();
@@ -348,7 +382,7 @@ impl SatSolver {
                         clause: Vec::new(),
                         antecedents: vec![idx],
                     });
-                    return false;
+                    return Ok(false);
                 }
                 1 => {
                     let l = self.clauses[idx][0];
@@ -356,7 +390,7 @@ impl SatSolver {
                         Some(true) => {}
                         Some(false) => {
                             self.record_root_conflict(idx);
-                            return false;
+                            return Ok(false);
                         }
                         None => self.enqueue(l, idx),
                     }
@@ -368,20 +402,22 @@ impl SatSolver {
                 }
             }
         }
-        true
+        Ok(true)
     }
 
     /// The CDCL search loop. `budget` bounds the number of search conflicts:
     /// once it is exceeded the search yields `None` (no verdict), otherwise a
     /// verdict is always returned as `Some`. `None` budget is unbounded.
-    fn search(
-        &mut self,
-        budget: Option<u64>,
-        deadline: Option<std::time::Instant>,
-    ) -> Option<SatResult> {
+    fn search(&mut self, budget: Option<u64>, clock: &mut Clock) -> Option<SatResult> {
         let mut conflicts = 0u64;
         loop {
-            if let Some(confl) = self.propagate() {
+            let propagated = match self.propagate(clock) {
+                Ok(p) => p,
+                // Abandoned mid-propagation (#375): the trail is partial,
+                // so nothing below may read it — no verdict.
+                Err(Expired) => return None,
+            };
+            if let Some(confl) = propagated {
                 if self.trail_lim.is_empty() {
                     self.record_root_conflict(confl);
                     return Some(SatResult::Unsat);
@@ -396,15 +432,22 @@ impl SatSolver {
                 // Deadline check at the same site: cheap (vDSO clock read)
                 // relative to conflict analysis, and never abandons a query
                 // decided by propagation alone.
-                if deadline.is_some_and(|d| std::time::Instant::now() >= d) {
+                if clock.check().is_err() {
                     return None;
                 }
-                let (learnt, bt_level, antecedents) = self.analyze(confl);
+                // Analysis and backtracking tick per literal they visit
+                // (#375): one backtrack out of a deep descent unassigns
+                // the whole trail, measured at 100 ms on a large formula.
+                let Ok((learnt, bt_level, antecedents)) = self.analyze(confl, clock) else {
+                    return None;
+                };
                 self.trace.push(LearnedStep {
                     clause: learnt.iter().map(|&l| dimacs(l)).collect(),
                     antecedents,
                 });
-                self.backtrack(bt_level);
+                if self.backtrack(bt_level, clock).is_err() {
+                    return None;
+                }
                 let ci = self.clauses.len();
                 if learnt.len() >= 2 {
                     self.watches[learnt[0] as usize].push(ci);
@@ -418,11 +461,17 @@ impl SatSolver {
             } else if self.conflicts_since_restart >= RESTART_BASE * luby(self.restarts) {
                 self.restarts += 1;
                 self.conflicts_since_restart = 0;
-                self.backtrack(0);
+                if self.backtrack(0, clock).is_err() {
+                    return None;
+                }
             } else {
-                match self.pick_branch() {
-                    None => return Some(SatResult::Sat(self.model())),
-                    Some(l) => {
+                // `pick_branch` ticks per variable it pops and `propagate`
+                // per literal (#375), so a long conflict-free descent
+                // through a large formula still sees the deadline.
+                match self.pick_branch(clock) {
+                    Err(Expired) => return None,
+                    Ok(None) => return Some(SatResult::Sat(self.model())),
+                    Ok(Some(l)) => {
                         self.trail_lim.push(self.trail.len());
                         self.enqueue(l, NO_REASON);
                     }
@@ -445,9 +494,12 @@ impl SatSolver {
     }
 
     /// Two-watched-literal propagation to fixpoint; returns a conflicting
-    /// clause index if one is found.
-    fn propagate(&mut self) -> Option<usize> {
+    /// clause index if one is found. One `clock` tick per literal taken off
+    /// the queue (#375): `Err` leaves the propagation unfinished, and the
+    /// caller must abandon the solve.
+    fn propagate(&mut self, clock: &mut Clock) -> Result<Option<usize>, Expired> {
         while self.qhead < self.trail.len() {
+            clock.tick()?;
             let p = self.trail[self.qhead];
             self.qhead += 1;
             let fl = p ^ 1; // the literal that just became false
@@ -477,20 +529,25 @@ impl SatSolver {
                 // No replacement: the clause is unit or conflicting.
                 if self.lit_value(first) == Some(false) {
                     self.watches[fl as usize] = ws;
-                    return Some(ci);
+                    return Ok(Some(ci));
                 }
                 self.enqueue(first, ci);
                 i += 1;
             }
             self.watches[fl as usize] = ws;
         }
-        None
+        Ok(None)
     }
 
     /// First-UIP conflict analysis. Returns the learned clause (asserting
     /// literal at position 0, a deepest remaining literal at position 1),
-    /// the backtrack level, and the RUP-ordered antecedents.
-    fn analyze(&mut self, confl: usize) -> (Vec<ILit>, usize, Vec<usize>) {
+    /// the backtrack level, and the RUP-ordered antecedents. One `clock`
+    /// tick per reason clause resolved (#375); `Err` abandons the solve.
+    fn analyze(
+        &mut self,
+        confl: usize,
+        clock: &mut Clock,
+    ) -> Result<(Vec<ILit>, usize, Vec<usize>), Expired> {
         let cur_level = self.trail_lim.len() as u32;
         let mut learnt: Vec<ILit> = vec![0]; // slot 0 reserved for the UIP
         let mut chain: Vec<usize> = Vec::new(); // reasons, resolution order
@@ -502,6 +559,7 @@ impl SatSolver {
         let mut skip_first = false;
         let uip;
         loop {
+            clock.tick()?;
             // Skip position 0 of reason clauses: it is the propagated
             // (pivot) literal, already accounted for.
             let mut k = usize::from(skip_first);
@@ -571,7 +629,7 @@ impl SatSolver {
         chain.reverse();
         antecedents.extend(chain);
         antecedents.push(confl);
-        (learnt, bt_level, antecedents)
+        Ok((learnt, bt_level, antecedents))
     }
 
     /// Reasons of the given level-0 variables plus, transitively, of the
@@ -622,12 +680,16 @@ impl SatSolver {
         });
     }
 
-    fn backtrack(&mut self, target_level: usize) {
+    /// Undo every assignment above `target_level`. One `clock` tick per
+    /// literal undone (#375): `Err` leaves the trail half-undone, and the
+    /// caller must abandon the solve.
+    fn backtrack(&mut self, target_level: usize, clock: &mut Clock) -> Result<(), Expired> {
         if self.trail_lim.len() <= target_level {
-            return;
+            return Ok(());
         }
         let end = self.trail_lim[target_level];
         for i in (end..self.trail.len()).rev() {
+            clock.tick()?;
             let l = self.trail[i];
             let v = ivar(l);
             self.saved_phase[v] = l & 1 == 0;
@@ -637,6 +699,7 @@ impl SatSolver {
         self.trail.truncate(end);
         self.trail_lim.truncate(target_level);
         self.qhead = end;
+        Ok(())
     }
 
     fn bump(&mut self, v: usize) {
@@ -650,14 +713,18 @@ impl SatSolver {
         self.order.update(&self.activity, v as u32);
     }
 
-    fn pick_branch(&mut self) -> Option<ILit> {
+    /// The next decision literal, `None` once every variable is assigned.
+    /// One `clock` tick per variable popped (#375): late in a descent most
+    /// pops are already-assigned variables, milliseconds of them per call.
+    fn pick_branch(&mut self, clock: &mut Clock) -> Result<Option<ILit>, Expired> {
         while let Some(v) = self.order.pop(&self.activity) {
+            clock.tick()?;
             let v = v as usize;
             if self.assign[v].is_none() {
-                return Some(((v as u32) << 1) | u32::from(!self.saved_phase[v]));
+                return Ok(Some(((v as u32) << 1) | u32::from(!self.saved_phase[v])));
             }
         }
-        None
+        Ok(None)
     }
 
     fn model(&self) -> Vec<bool> {

@@ -3740,3 +3740,55 @@ artifacts:
         target: VER-101
       - type: part-of-execution
         target: VE-082
+
+  - id: VE-083
+    type: verification-execution
+    title: "Whole-call deadline run (VER-102): bounded sliver and core legs, generous deadlines, expiry sweep"
+    status: implemented
+    fields:
+      environment: macOS arm64, rustc 1.100.0, debug build, nice -n 10/19
+      executor: local
+      timestamp: 2026-12-11 22:06:10+00:00
+      version: 4748561 + feat/375-whole-call-deadline
+    links:
+      - type: traces-to
+        target: TR-102
+
+  - id: VV-161
+    type: verification-verdict
+    title: "VER-102 pass: a deadline shorter than the lowering alone answers Unknown within the stated slack"
+    status: implemented
+    fields:
+      evidence: "cargo test -p ordeal --lib deadline: deadline_tests 4 passed, deadline::tests 3 passed, deadline_zero_decides_only_what_needs_no_clock passed; full cargo test -p ordeal: 309 lib tests and every integration test passed. Measured (debug): the 50x50 sliver query with a 100 ms deadline took 1.63 s on origin/main and 101 ms with the change; a deadline sweep over the whole call overran by at most 65 ms outside, and 230 ms inside, the trusted re-check of a decided verdict; overhead under a generous deadline 0.6 percent."
+      verdict: pass
+    links:
+      - type: result-of
+        target: VER-102
+      - type: part-of-execution
+        target: VE-083
+
+  - id: VE-084
+    type: verification-execution
+    title: seam-check --block on SEAM-LOOM-ORDEAL-001 (VER-103)
+    status: implemented
+    fields:
+      environment: macOS arm64; Rust seam-check from pulseengine.eu tools/seam-check @ 6e7652e; seam-check.py from the same commit, PyYAML 6.0.3
+      executor: local
+      timestamp: 2026-12-11 22:08:02+00:00
+      version: 4748561 + feat/375-whole-call-deadline
+    links:
+      - type: traces-to
+        target: SEAM-LOOM-ORDEAL-001
+
+  - id: VV-162
+    type: verification-verdict
+    title: "VER-103 pass: the loom-ordeal seam block parses and passes both seam-check implementations"
+    status: implemented
+    fields:
+      evidence: "seam-check --block on the block text: Rust tools/seam-check PASS loom-ordeal/ordeal-decides, exit 0; seam-check.py PASS, exit 0. The interface symbols pub fn check_with_deadline( and pub fn check_sliver_with_deadline( occur in crates/ordeal/src/solver.rs (grep count 2). The --party run against the default branch is pending until the store is listed in seam-stores.txt."
+      verdict: pass
+    links:
+      - type: result-of
+        target: VER-103
+      - type: part-of-execution
+        target: VE-084

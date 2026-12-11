@@ -51,7 +51,8 @@
 use crate::aig::AigOptions;
 use crate::blast_kernel as k;
 use crate::cnf::CnfFormula;
-use crate::dag::{DagBuilder, fold_hints, no_hints, strash_hints};
+use crate::dag::{DagBuilder, hints_until, no_hints};
+use crate::deadline::{Clock, Expired};
 use crate::eval::{self, Env, EvalError};
 use crate::sat::{SatResult, SatSolver};
 use crate::term::{BoolTerm, BvTerm};
@@ -369,12 +370,29 @@ impl Solver {
     /// told apart from an undecided verdict: an out-of-sliver query (a bad
     /// array sort or an inconsistent call signature) is an `Err`, not
     /// [`CheckResult::Unknown`]. Note that the elimination itself runs here,
-    /// before any bound you later apply to the search; it is quadratic in
-    /// the reads of one base array.
+    /// before and outside any bound you later apply; it is quadratic in
+    /// the reads of one base array. [`Solver::check_sliver_with_deadline`]
+    /// bounds the elimination too (#375).
     pub fn from_sliver(
         assertions: &[crate::sliver::ExtBoolTerm],
     ) -> Result<Solver, crate::sliver::SliverError> {
         let lowered = crate::sliver::lower(assertions)?;
+        Ok(Solver {
+            assertions: lowered,
+            ext: Some(assertions.to_vec()),
+        })
+    }
+
+    /// [`Solver::from_sliver`] on the clock of a bounded call (#375): the
+    /// elimination stops with [`crate::sliver::Halt::Expired`] once the
+    /// deadline passes, and `clock` carries its work into the phases after.
+    fn from_sliver_until(
+        assertions: &[crate::sliver::ExtBoolTerm],
+        clock: &mut Clock,
+    ) -> Result<Solver, crate::sliver::Halt> {
+        let lowered = crate::sliver::lower_ext_until(assertions, clock)?
+            .lowered
+            .assertions;
         Ok(Solver {
             assertions: lowered,
             ext: Some(assertions.to_vec()),
@@ -427,20 +445,27 @@ impl Solver {
 
     /// [`Solver::check_sliver`] under a **wall-clock deadline** (#236): the
     /// sliver twin of [`Solver::check_with_deadline`]. The clock starts
-    /// before the sliver is lowered, so array elimination counts against
-    /// `timeout_ms`; on expiry the result is [`CheckResult::Unknown`], never
-    /// a wrong or unchecked verdict. As in the core twin, lowering and
-    /// blasting are not interrupted mid-way — the deadline governs the SAT
-    /// search, which starts with whatever budget lowering left.
-    /// Out-of-sliver input is `Unknown`; use [`Solver::from_sliver`] to see
-    /// the refusal.
+    /// when the call does, and since #375 it bounds the WHOLE call: array
+    /// elimination (per extended node lowered and per congruence pair),
+    /// then everything [`Solver::check_with_deadline`] bounds — lowering,
+    /// bit-blasting, the SAT search — and the re-run of the elimination
+    /// inside the trusted gate. Once `timeout_ms` passes, in any of those
+    /// phases, the result is [`CheckResult::Unknown`], never a wrong or
+    /// unchecked verdict. The overrun is the slack documented on
+    /// [`Solver::check_with_deadline`]. Out-of-sliver input is `Unknown`;
+    /// use [`Solver::from_sliver`] to see the refusal.
     pub fn check_sliver_with_deadline(
         assertions: &[crate::sliver::ExtBoolTerm],
         timeout_ms: u64,
     ) -> CheckResult {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
-        match Self::from_sliver(assertions) {
-            Ok(solver) => Self::verdict(solver.solve_core(Bound::Deadline(deadline))),
+        let mut clock = Clock::until(deadline);
+        match Self::from_sliver_until(assertions, &mut clock) {
+            Ok(solver) => {
+                Self::verdict(solver.solve_core_on(Bound::Deadline(deadline), &mut clock))
+            }
+            // Out of the sliver, or the deadline passed during elimination:
+            // conservative Unknown either way.
             Err(_) => CheckResult::Unknown,
         }
     }
@@ -533,13 +558,30 @@ impl Solver {
     /// does not map to — and degrade a slow solve to a fast, safe revert.
     ///
     /// Semantics are identical to [`Solver::check`] except that once
-    /// `timeout_ms` elapses the search is abandoned and the result is
+    /// `timeout_ms` elapses the call is abandoned and the result is
     /// [`CheckResult::Unknown`] — never a wrong or unchecked verdict, per the
-    /// module-level soundness contract. `timeout_ms == 0` admits only queries
-    /// decided before the first search conflict (like a zero conflict
-    /// budget). Blasting/canonicalization time is not bounded, nor is the
-    /// trusted gate after the search — the deadline governs the SAT search,
-    /// which dominates on hard queries.
+    /// module-level soundness contract.
+    ///
+    /// Since #375 the deadline bounds the **whole call**, not only the SAT
+    /// search: canonicalization and DAG building (checked per assertion),
+    /// the AIG hint pass (per gate), loading the clause database (per
+    /// clause), the descent between decisions (per propagated literal) and
+    /// the search (per conflict). The clock is read once every few thousand
+    /// such steps, so its cost is negligible. What it cannot interrupt is a
+    /// single call into the trusted kernel — the proven `encode`, `compact`
+    /// and `tseitin` passes, and the trusted re-check of a verdict — which
+    /// is consulted before each but then runs to completion. The overrun
+    /// past `timeout_ms` therefore scales with the query: measured on a
+    /// 1.7 M-clause query in a debug build (issue #375), 1 to 3 ms when the
+    /// deadline lands in elimination, lowering or the hint pass, at most
+    /// 65 ms elsewhere (one kernel pass plus freeing the formula), and up
+    /// to 230 ms when it lands in the trusted re-check of a verdict already
+    /// reached — which then completes, and the checked verdict is returned.
+    ///
+    /// A query whose whole pipeline is smaller than one clock stride is
+    /// never interrupted before its first search conflict, so
+    /// `timeout_ms == 0` still decides a query that small and root-decided
+    /// (like a zero conflict budget); anything larger is `Unknown`.
     pub fn check_with_deadline(&self, timeout_ms: u64) -> CheckResult {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
         Self::verdict(self.solve_core(Bound::Deadline(deadline)))
@@ -704,6 +746,19 @@ impl Solver {
     /// input) and a rejection by the trusted crate all surface as
     /// [`crate::query::TermCheckResult::Unknown`].
     fn solve_core(&self, bound: Bound) -> Outcome {
+        let mut clock = match bound {
+            Bound::Deadline(d) => Clock::until(d),
+            Bound::None | Bound::Conflicts(_) => Clock::unbounded(),
+        };
+        self.solve_core_on(bound, &mut clock)
+    }
+
+    /// [`Solver::solve_core`] on the clock of the call (#375): a
+    /// [`Bound::Deadline`] call charges every phase — lowering, blasting,
+    /// loading, search, the gate's re-lowering — to `clock`, and any
+    /// [`Expired`] on the way is `Unknown`. The other bounds pass an
+    /// unbounded clock, which never expires.
+    fn solve_core_on(&self, bound: Bound, clock: &mut Clock) -> Outcome {
         use crate::query::{QueryInputs, QuerySatCertificate, QueryTerm, TermSatCertificate};
         use crate::witness::SatCertificate;
         if self.assertions.is_empty() {
@@ -733,7 +788,10 @@ impl Solver {
                 Some(_) => self.gate_sat_sliver(cert),
             };
         }
-        let Some((mut blaster, cnf)) = self.lower() else {
+        // A refused lowering and an expired deadline are both Unknown.
+        let Ok((mut blaster, cnf)) =
+            self.lower_until(AigOptions::default(), DerivedOps::Nodes, clock)
+        else {
             return Outcome::Unknown;
         };
         // `lower()` always compacts, so the lowered query is always there;
@@ -751,12 +809,19 @@ impl Solver {
                 Some(v) => v,
                 None => return Outcome::Unknown,
             },
-            Bound::Deadline(d) => match sat_solver.solve_with_deadline(&cnf, d) {
+            // The call's clock, already charged by the lowering (#375).
+            Bound::Deadline(_) => match sat_solver.solve_with_clock(&cnf, clock) {
                 Some(v) => v,
                 None => return Outcome::Unknown,
             },
             Bound::None => sat_solver.solve(&cnf),
         };
+        // The trusted gate re-encodes the query and checks the proof or the
+        // model, one uninterruptible kernel call: consult the clock first
+        // (#375). Skipping it is sound — no verdict is returned.
+        if clock.charge(cnf.clauses.len() as u64).is_err() {
+            return Outcome::Unknown;
+        }
         match verdict {
             SatResult::Unsat => {
                 // Emit the LRAT certificate from the proof trace; the trusted
@@ -774,10 +839,11 @@ impl Solver {
                         lrat: lrat.into_bytes(),
                         cnf: cnf.clauses,
                     },
+                    clock,
                 )
             }
             SatResult::Sat(assignment) => {
-                self.gate_sat(query, &vars, &blaster, cnf.clauses, assignment)
+                self.gate_sat(query, &vars, &blaster, cnf.clauses, assignment, clock)
             }
         }
     }
@@ -796,6 +862,7 @@ impl Solver {
         query: crate::query::QueryDag,
         vars: &[(String, u32, usize)],
         certificate: Certificate,
+        clock: &mut Clock,
     ) -> Outcome {
         use crate::query::{
             QueryCertificate, QueryTerm, QueryTermFlatten, SliverCertificate, TermCertificate,
@@ -804,9 +871,17 @@ impl Solver {
         // with the tables' witness nodes, and the `ext` block relates the
         // extended query to it; the trusted `check_sliver_lowering` runs
         // first. A core solver: the assertions flattened as asked.
+        //
+        // Flattening and the trusted re-check are each one uninterruptible
+        // pass: the clock is consulted before each (#375).
+        let size = query.nodes.len() as u64;
+        if clock.charge(size).is_err() {
+            return Outcome::Unknown;
+        }
         let (term, sliver) = match &self.ext {
             Some(ext) => {
-                let Ok(trace) = crate::sliver::lower_ext(ext) else {
+                // Re-run on the call's clock (#375): expiry is Unknown.
+                let Ok(trace) = crate::sliver::lower_ext_until(ext, clock) else {
                     return Outcome::Unknown;
                 };
                 let Ok((term, block)) = QueryTerm::flatten_sliver(ext, &trace, &query, vars) else {
@@ -822,6 +897,9 @@ impl Solver {
             }
         };
         let (term, tampered) = tamper::apply(term);
+        if clock.charge(size).is_err() {
+            return Outcome::Unknown;
+        }
         let cert = TermCertificate {
             query: QueryCertificate { certificate, query },
             term,
@@ -907,6 +985,7 @@ impl Solver {
         blaster: &Blaster,
         cnf: Vec<Vec<i32>>,
         assignment: Vec<bool>,
+        clock: &mut Clock,
     ) -> Outcome {
         use crate::query::{
             QueryInputs, QuerySatCertificate, QueryTerm, QueryTermFlatten, SliverSatCertificate,
@@ -931,9 +1010,16 @@ impl Solver {
             bit_map,
         };
         let inputs = QueryInputs::from_model(&query, vars, &witness.model);
+        // Flattening and the trusted re-check are each one uninterruptible
+        // pass: the clock is consulted before each (#375).
+        let size = query.nodes.len() as u64;
+        if clock.charge(size).is_err() {
+            return Outcome::Unknown;
+        }
         let (term, sliver) = match &self.ext {
             Some(ext) => {
-                let Ok(trace) = crate::sliver::lower_ext(ext) else {
+                // Re-run on the call's clock (#375): expiry is Unknown.
+                let Ok(trace) = crate::sliver::lower_ext_until(ext, clock) else {
                     return Outcome::Unknown;
                 };
                 let Ok((term, block)) = QueryTerm::flatten_sliver(ext, &trace, &query, vars) else {
@@ -949,6 +1035,9 @@ impl Solver {
             }
         };
         let (term, tampered) = tamper::apply(term);
+        if clock.charge(size).is_err() {
+            return Outcome::Unknown;
+        }
         let cert = TermSatCertificate {
             query: QuerySatCertificate {
                 witness,
@@ -1001,6 +1090,12 @@ impl Solver {
     /// The pipeline's front half — validation, canonicalization, blasting,
     /// Tseitin — shared by every backend. `None` means conservative Unknown
     /// (disabled ops or ill-sorted input; `validate()` diagnoses).
+    #[cfg(test)]
+    pub(crate) fn lower_clauses(&self) -> usize {
+        self.lower().map(|(_, c)| c.clauses.len()).unwrap_or(0)
+    }
+
+    #[cfg_attr(not(any(test, feature = "cadical")), allow(dead_code))]
     fn lower(&self) -> Option<(Blaster, CnfFormula)> {
         // The derived ops are lowered as PROVEN DAG nodes on the default
         // path (#192 phase 5; maintainer decision 2026-10-13, v0.28.0), so
@@ -1027,20 +1122,39 @@ impl Solver {
     /// `lean/BlasterCapstone.lean` composes the three with
     /// `lrat_check_sound`: a certificate the checker accepts refutes the
     /// DAG, not only the CNF.
+    #[cfg_attr(not(any(test, feature = "cadical")), allow(dead_code))]
     fn lower_with(
         &self,
         options: AigOptions,
         derived: DerivedOps,
     ) -> Option<(Blaster, CnfFormula)> {
+        self.lower_until(options, derived, &mut Clock::unbounded())
+            .ok()
+    }
+
+    /// [`Solver::lower_with`] on the clock of a bounded call (#375): one
+    /// tick per assertion canonicalized and built into the DAG, one per raw
+    /// gate in the hint pass, and the size of each trusted kernel pass
+    /// (`encode`, `compact`, `tseitin`) charged before it starts — those
+    /// passes run to completion once started. `Err(Stop::Expired)` once
+    /// the deadline passes, `Err(Stop::Refused)` where `lower_with` is
+    /// `None`; both are `Unknown` to every caller.
+    fn lower_until(
+        &self,
+        options: AigOptions,
+        derived: DerivedOps,
+        clock: &mut Clock,
+    ) -> Result<(Blaster, CnfFormula), Stop> {
         if self.assertions.iter().any(bool_uses_disabled) {
-            return None;
+            return Err(Stop::Refused);
         }
         // Ill-sorted input never reaches a blast rule: conservative Unknown.
         if self.validate().is_err() {
-            return None;
+            return Err(Stop::Refused);
         }
         let mut builder = DagBuilder::new(options.strash);
         for a in &self.assertions {
+            clock.tick()?;
             // #192 phase 5: on the default path the formerly derived ops are
             // rewritten into the core first (the v0.27.0 lowering, so the
             // shipped bytes are unchanged); on the query-carrying path they
@@ -1048,7 +1162,7 @@ impl Solver {
             let a = match derived {
                 DerivedOps::Rewrite => match crate::lowering::expand_bool(a) {
                     Ok(t) => t,
-                    Err(_) => return None,
+                    Err(_) => return Err(Stop::Refused),
                 },
                 DerivedOps::Nodes => a.clone(),
             };
@@ -1059,10 +1173,11 @@ impl Solver {
             // re-evaluates against the ORIGINAL assertions.
             let a = crate::canon::canonicalize_bool(&a);
             if builder.assert_root(&a).is_err() {
-                return None;
+                return Err(Stop::Refused);
             }
         }
         let dag = builder.finish();
+        clock.charge(dag.nodes.len() as u64)?;
         let mut raw = k::aig_new();
         let (words, outs) = k::encode(&mut raw, &dag.nodes, &dag.bits, &dag.roots);
         let (aig, outs, var_words, query): (
@@ -1071,13 +1186,13 @@ impl Solver {
             Vec<Vec<k::Lit>>,
             Option<crate::query::QueryDag>,
         ) = if options.fold {
-            let hints = if options.strash && options.mux {
-                fold_hints(&raw)
-            } else if options.strash {
-                strash_hints(&raw)
+            let hints = if options.strash {
+                // `fold_hints` (with `mux`) or `strash_hints`, ticking per gate.
+                hints_until(&raw, options.mux, clock)?
             } else {
                 no_hints(&raw)
             };
+            clock.charge(raw.nodes.len() as u64)?;
             let (aig, map) = k::compact(&raw, &hints);
             let outs = k::map_word(&map, &outs);
             let var_words = dag
@@ -1096,6 +1211,7 @@ impl Solver {
             let var_words = dag.vars.iter().map(|(_, _, n)| words[*n].clone()).collect();
             (raw, outs, var_words, None)
         };
+        clock.charge(aig.nodes.len() as u64)?;
         let clauses = k::tseitin(&aig, &outs);
         let cnf = CnfFormula {
             num_vars: aig.nodes.len() as u32,
@@ -1107,7 +1223,7 @@ impl Solver {
             vars.insert(name.clone(), word);
             var_order.push((name.clone(), *width));
         }
-        Some((
+        Ok((
             Blaster {
                 aig,
                 vars,
@@ -1310,6 +1426,9 @@ impl Solver {
             return Outcome::Unknown;
         };
         let vars = std::mem::take(&mut blaster.query_vars);
+        // No deadline on this lane: the gates run on a clock that never
+        // reads the time, as on the unbounded pure-Rust path.
+        let clock = &mut Clock::unbounded();
         match sat_cadical::solve(&cnf) {
             Ok(CadicalVerdict::Unsat { lrat }) => self.gate_unsat(
                 query,
@@ -1318,13 +1437,29 @@ impl Solver {
                     lrat: lrat.into_bytes(),
                     cnf: cnf.clauses,
                 },
+                clock,
             ),
             Ok(CadicalVerdict::Sat(assignment)) => {
-                self.gate_sat(query, &vars, &blaster, cnf.clauses, assignment)
+                self.gate_sat(query, &vars, &blaster, cnf.clauses, assignment, clock)
             }
             // Every CaDiCaL error is conservative no-verdict.
             Err(_) => Outcome::Unknown,
         }
+    }
+}
+
+/// Why [`Solver::lower_until`] produced no CNF (crate-internal, #375): the
+/// query is refused (a disabled op, ill-sorted input) or the deadline of
+/// the call passed. Either way the caller answers `Unknown`.
+#[derive(Debug)]
+enum Stop {
+    Refused,
+    Expired,
+}
+
+impl From<Expired> for Stop {
+    fn from(_: Expired) -> Self {
+        Stop::Expired
     }
 }
 
@@ -3012,13 +3147,31 @@ mod tests {
         }
     }
 
-    /// Root-decided queries never hit the deadline site: A5 decides at a
-    /// zero-millisecond deadline exactly as at a zero conflict budget.
+    /// Since #375 the deadline bounds the whole call, not only the search:
+    /// a zero-millisecond deadline still decides a root-decided query whose
+    /// whole pipeline stays under one clock stride (`x != x`), but
+    /// canonicalized A5 — root-decided too, yet only after a 32-bit
+    /// multiplier is blasted — is now `Unknown` at zero, and decides under
+    /// a generous deadline exactly as at a zero conflict budget.
     #[test]
-    fn deadline_zero_still_root_decides() {
-        match a5_mul_commutativity().check_with_deadline(0) {
+    fn deadline_zero_decides_only_what_needs_no_clock() {
+        let mut tiny = Solver::new();
+        let x = var("x", 32);
+        tiny.assert(BoolTerm::Ne(b(x.clone()), b(x)));
+        match tiny.check_with_deadline(0) {
             CheckResult::Unsat(cert) => cert.recheck().expect("root-decided cert must check"),
-            other => panic!("canonicalized A5 must root-decide under any deadline, got {other:?}"),
+            other => panic!("x != x must root-decide under any deadline, got {other:?}"),
+        }
+        assert!(
+            matches!(
+                a5_mul_commutativity().check_with_deadline(0),
+                CheckResult::Unknown
+            ),
+            "blasting A5 takes longer than a zero deadline"
+        );
+        match a5_mul_commutativity().check_with_deadline(60_000) {
+            CheckResult::Unsat(cert) => cert.recheck().expect("root-decided cert must check"),
+            other => panic!("canonicalized A5 must root-decide, got {other:?}"),
         }
     }
 

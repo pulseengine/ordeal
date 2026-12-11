@@ -23,6 +23,8 @@ artifacts:
       - type: allocated-from
         target: SYS-007
 
+      - type: allocated-from
+        target: SEAM-LOOM-ORDEAL-001
   - id: SA-002
     type: system-arch-component
     title: "ordeal-lrat trusted checker crate (crates.io: ordeal-lrat)"

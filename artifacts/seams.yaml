@@ -1,0 +1,43 @@
+artifacts:
+
+  - id: SEAM-LOOM-ORDEAL-001
+    type: system-req
+    title: "Seam loom-ordeal/ordeal-decides: ordeal decides loom's verification obligations"
+    status: approved
+    description: |-
+      ordeal's promise to loom (loom#313, owner decision 2026-12-11): ordeal decides every loom verification obligation it is handed; anything it cannot decide, loom reverts. ordeal provides a deadline over the whole call (#375) and shared-term input (#374) and adds no term operations. Checked by seam-check on the block below.
+
+      ```seam
+      format: 1
+      seam: loom-ordeal/ordeal-decides
+      kind: consumption
+      status: decided
+      provider:
+        repo: pulseengine/ordeal
+        promise: "ordeal decides every loom verification obligation it is handed, with input-side support for shared terms (#374) and a deadline over the whole call (#375); no new term operations"
+      consumers:
+        - repo: pulseengine/loom
+          binding: "loom's native ordeal encoder builds ordeal terms directly; an obligation ordeal cannot decide reverts the optimization; Z3 only in a scheduled CI cross-check (loom#313)"
+      interface:
+        - kind: file
+          path: crates/ordeal/src/solver.rs
+          symbols: ["pub fn check_with_deadline(", "pub fn check_sliver_with_deadline("]
+      decisions:
+        - summary: "ordeal decides, Z3 only cross-checks in CI; undecided obligations revert"
+          decided_by: "owner"
+          date: "2026-12-11"
+          ref: "loom#313"
+        - summary: "ordeal takes #375 (whole-call deadline) then #374 (DAG input) for v0.39.0; no Smod (loom emits Srem); whole-memory comparisons stay loom-side as a read at a fresh index"
+          decided_by: "loom and ordeal sessions"
+          date: "2026-12-11"
+          ref: "ordeal#375"
+      open_questions:
+        - {q: "floats: a float sliver in ordeal or out of ordeal (ordeal#376)", owner: pulseengine/ordeal}
+      ```
+    tags: [seam]
+    fields:
+      req-type: interface
+      verification-criteria: seam-check --block on this description exits 0, and seam-check --party pulseengine/ordeal exits 0 once the store is listed
+    links:
+      - type: derives-from
+        target: STK-005

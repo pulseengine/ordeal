@@ -42,12 +42,14 @@ For a whole-function obligation, bound it and keep the refusal visible
 
 ```rust
 // Bounded one-shots, the sliver twins of check_with_deadline / check_with_limit.
-// The deadline clock starts before the sliver is lowered.
+// The deadline clock starts before the sliver is lowered and bounds the whole
+// call: elimination, bit-blasting and search (#375).
 let v = Solver::check_sliver_with_deadline(&query, 2_000);
 let v = Solver::check_sliver_with_limit(&query, 100_000);
 
 // Or lower first: a refusal is an Err (SliverError), never confused with an
-// undecided Unknown, and every core entry point applies to the result.
+// undecided Unknown, and every core entry point applies to the result. The
+// elimination then runs before, and outside, any deadline set afterwards.
 match Solver::from_sliver(&query) {
     Ok(solver) => { let v = solver.check_with_deadline(2_000); }
     Err(refusal) => { /* out of the sliver: defer to another engine */ }
