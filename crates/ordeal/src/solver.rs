@@ -1426,6 +1426,9 @@ impl Solver {
             return Outcome::Unknown;
         };
         let vars = std::mem::take(&mut blaster.query_vars);
+        // No deadline on this lane: the gates run on a clock that never
+        // reads the time, as on the unbounded pure-Rust path.
+        let clock = &mut Clock::unbounded();
         match sat_cadical::solve(&cnf) {
             Ok(CadicalVerdict::Unsat { lrat }) => self.gate_unsat(
                 query,
@@ -1434,9 +1437,10 @@ impl Solver {
                     lrat: lrat.into_bytes(),
                     cnf: cnf.clauses,
                 },
+                clock,
             ),
             Ok(CadicalVerdict::Sat(assignment)) => {
-                self.gate_sat(query, &vars, &blaster, cnf.clauses, assignment)
+                self.gate_sat(query, &vars, &blaster, cnf.clauses, assignment, clock)
             }
             // Every CaDiCaL error is conservative no-verdict.
             Err(_) => Outcome::Unknown,
