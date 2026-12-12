@@ -3792,3 +3792,29 @@ artifacts:
         target: VER-103
       - type: part-of-execution
         target: VE-084
+
+  - id: VE-087
+    type: verification-execution
+    title: seam-check --party pulseengine/ordeal against ordeal main (VER-103)
+    status: implemented
+    fields:
+      environment: "macOS arm64; pulseengine.eu 71ffd43 (ordeal listed in seam-stores.txt, PR #475); Rust tools/seam-check and seam-check.py from that commit, PyYAML 6.0.3"
+      executor: local
+      timestamp: 2026-12-12 06:15:07+00:00
+      version: ordeal main 666dc9b
+    links:
+      - type: traces-to
+        target: SEAM-LOOM-ORDEAL-001
+
+  - id: VV-165
+    type: verification-verdict
+    title: "VER-103 pass: seam-check --party pulseengine/ordeal finds and passes the loom-ordeal seam on the default branch"
+    status: implemented
+    fields:
+      evidence: "seam-check --party pulseengine/ordeal: PASS loom-ordeal/ordeal-decides (rivet store entry of VER-103s seam); Rust tools/seam-check exit 0, seam-check.py exit 0. A run before the store was listed (pulseengine.eu 6e7652e) exited 1 with no seam blocks found, the negative control that the check reads the store list."
+      verdict: pass
+    links:
+      - type: result-of
+        target: VER-103
+      - type: part-of-execution
+        target: VE-087
