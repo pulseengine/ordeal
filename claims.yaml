@@ -511,7 +511,6 @@ claims:
         left:  {file: .github/workflows/ci.yml, pattern: '^    name: (.+)$'}
         right: {file: CONTRIBUTING.md, pattern: '^   - `([^`]+)`$', after: 'The checks branch protection requires', before: '`claims.yaml` checks this list'}
         waive:
-          - macOS build + smoke
           - musl build + SBOM smoke
           - cross aarch64-musl + qemu smoke
           - Z3 Oracle (optional)

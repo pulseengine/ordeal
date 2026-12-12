@@ -5,9 +5,9 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-  # Owner decision macos-no-queue (2026-12-09): main merges through a merge
-  # queue; every required check, and the hosted macOS job, runs on the queue's
-  # merge commit before main moves.
+  # Main merges through a merge queue; every required check runs on the
+  # queue's merge commit before main moves. Hosted macOS is not a gate: it
+  # lives in macos.yml (owner decision macos-off-gate, 2026-12-10).
   merge_group:
 
 permissions:
@@ -378,37 +378,6 @@ jobs:
           W=(wasmtime run --dir . --dir "$RUNNER_TEMP/claim-tmp::/tmp" tools/claim-check/target/wasm32-wasip2/release/claim-check.wasm)
           "${W[@]}" --self-test
           "${W[@]}" claims.yaml
-
-  # ── macOS build + smoke (#189) ─────────────────────────────────────────
-  # Both darwin release archives were only ever built at tag time, so a
-  # darwin break first surfaced during a release cut. This builds and
-  # EXECUTES the release binary on the same runner family the release uses,
-  # and runs the CLI baseline tests.
-  macos:
-    name: macOS build + smoke
-    # Hosted macOS is queued 1-2 h org-wide, so it skips PR pushes (a skipped
-    # required job reads as success there) and gates in the merge queue and on
-    # push to main (owner decision macos-no-queue, 2026-12-09).
-    if: github.event_name != 'pull_request'
-    runs-on: macos-latest  # macos-14 retired 2026-11-05
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11-15 (#190); toolchain input required
-        with:
-          toolchain: 1.100.0
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-        with:
-          key: macos
-      - name: Build (release) and smoke the binary
-        run: |
-          set -euo pipefail
-          cargo build --release -p ordeal
-          BIN=target/release/ordeal
-          "$BIN" --version
-          printf '(set-logic QF_BV)\n(declare-const a (_ BitVec 8))\n(assert (distinct (bvurem a #x01) #x00))\n(check-sat)\n' | "$BIN" check - | head -1 | grep -qx unsat
-          printf '(declare-const x (_ BitVec 3))\n(assert (= (bvshl x #b001) #b010))\n(check-sat)\n' | "$BIN" check - | head -1 | grep -qx sat
-      - name: CLI baseline tests
-        run: cargo test -p ordeal --test cli_baseline
 
   # ── musl build + SBOM smoke (#143/#144 de-risk) ───────────────────────
   # The release matrix's musl legs and the SBOM step only run at tag time;
