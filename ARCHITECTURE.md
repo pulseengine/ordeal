@@ -68,7 +68,9 @@ Lean 4's `bv_decide`, OOPSLA 2025). The system splits cleanly in two:
   stays trusted, on every path, unless the consumer checks the echo
   (next sentence): the SMT-LIB / Verus front ends, the 1:1 copy of the
   trees into the kernel's mirror type (`crates/ordeal/src/mirror.rs`,
-  one `match` arm per constructor), and the toolchain — Lean's kernel
+  one `match` arm per constructor;
+  for a shared-term DAG, the node-for-node copy in
+  `crates/ordeal/src/shared.rs`), and the toolchain — Lean's kernel
   with its three standard axioms, the pinned Charon/Aeneas translation
   of the Rust source, and rustc. A consumer who checks an `unsat`
   bundle's certified echo against their own script (`ordeal echo-check`,
@@ -275,6 +277,7 @@ Test job), so an auditor re-checks a bundle without building ordeal.
 | `crates/ordeal-cert/` | The certificate data types and their re-checks (TR-075, moved verbatim out of `ordeal`, which re-exports every item at its old path): `Certificate` / `Model`, the SAT witness, `QueryDag` / `QueryTerm` / `SliverBlock` and the `*Certificate::recheck` methods that call the trusted `ordeal_lrat` checks, the in-tree SHA-256, and — behind its `json` feature — the `ordeal-cert/v1`..`v4` bundle emitters and hash-verifying readers. Depends on `ordeal-lrat` only (plus serde with `json`); untrusted glue, like the solver side of the boundary. |
 | `crates/ordeal-recheck/` | The standalone `ordeal-recheck` binary (TR-075): reads a bundle's declared format and verdict, decodes it with the `ordeal-cert` reader and runs that format's full recheck; exit 0 iff every bundle is accepted. Built from `ordeal-cert` (`json`) alone — no solver in its closure — natively and as a wasm32-wasip2 component. |
 | `crates/ordeal/src/mirror.rs` | The one remaining trusted step of the term direction (TR-073): the 1:1 copy of a `BoolTerm` / `ExtBoolTerm` into the kernel's tree (`of_bools`, `of_ext_bools` — one `match` arm per constructor, names as bytes) and its inverse (`to_bool`, `to_ext_bool`; a bijection, tested), plus the kernel's tables read back as the bundle's `vars` / `arrays` / `funcs`. |
+| `crates/ordeal/src/shared.rs` | Shared-term (DAG) input (#374, TR-103): `TermDag`, an append-only arena with typed handles; the trusted node-for-node copy of a DAG into the kernel's node lists (the DAG twin of `mirror.rs`), and the untrusted, memoized sliver elimination and canonicalization, each linear in the DAG. |
 | `crates/ordeal/src/term.rs` | The closed QF_BV fragment (loom #246 op set). |
 | `crates/ordeal/src/solver.rs` | One-shot `check-sat` interface; result / certificate / model types. |
 | `crates/ordeal/src/blast_kernel.rs` | The solver's view of THE lowering (one implementation; #192 phases 2–4): a re-export of `ordeal_lrat::blast_kernel` — the blast rules, the term-DAG encoder (`encode`), the folding + hashing pass (`compact`) and the Tseitin encoder (`tseitin`) the solver runs, proven in Lean (`Kernel.lean` / `Blaster*.lean`) — plus the solver-side differential and gate-identity tests. |

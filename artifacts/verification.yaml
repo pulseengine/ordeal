@@ -1982,3 +1982,18 @@ artifacts:
     links:
       - type: verifies
         target: SEAM-LOOM-ORDEAL-001
+
+  - id: VER-104
+    type: sw-verification
+    title: A DAG whose tree is exponential is decided in size and time linear in the DAG, with the verdict of its tree expansion (TR-103)
+    status: implemented
+    release: v0.39.0
+    description: "crates/ordeal/src/shared_tests.rs: core_dag_is_decided_in_linear_size_and_time (x_(i+1) = x_i*x_i + x_i at width 8, n = 16..256: DAG 2n + 4 nodes exactly, the gate's term node for node the DAG, CNF ratio within 1.25x of the n ratio, from_dag + lowering and the whole certified call flat per node within 6x; certified Unsat of bit0(x_64) = 1 tagged ordeal-term/v2, Sat of x_64 = value(3) with the model evaluated), sliver_dag_is_decided_without_the_tree (the read-back chain v_(k+1) = store(m_k, k, v_k + 1)[k], n = 8..128: DAG 4n + 7 exactly, side table n(n + 1) exactly, core term and CNF ratio-linear, lowering flat per DAG node and the whole call per DAG node plus side entry within 6x; certified Unsat of v_n != v_0 + n through check_sliver_lowering, Sat of v_n = 7 with the pulled-back array model), core_tree_input_matches_the_dag_and_is_exponential and sliver_tree_input_matches_the_dag (Box-tree input, same certified verdict), a_core_dag_and_its_independent_tree_get_the_same_verdict and a_sliver_dag_and_its_independent_tree_get_the_same_verdict (150 each of seeded random recipes, every operator, store, select and pure_call, each built twice: through TermDag and directly as term.rs / sliver.rs trees, so the oracle is independent of the DAG builder; same verdict, Unsat re-checked, the DAG model must satisfy the tree; ORDEAL_DAG_CASES scales it), a_short_deadline_bounds_a_dag_query (a quarter of the measured lowering: Unknown within the #375 slack, clock read; a generous deadline and a conflict budget decide), foreign_and_ill_sorted_handles_are_refused, the_trusted_gate_rejects_a_tampered_dag_certificate (Tamper::MapEntry, Tamper::ExtMap), assert_extends_a_dag_query, a_refused_assert_on_a_dag_solver_is_unknown_everywhere (an ill-sorted assert after from_dag with no roots, a closed root or a sliver root is Unknown on check, check_with_limit, check_with_deadline and the term, sliver, query and witness entry points), a_cloned_arena_refuses_the_other_copys_handles (a clone is a new arena; diverged copies refuse each other's handles); solver::tests::api_types_are_send_and_sync covers TermDag and the handles. tree_vs_dag_measurement (ignored) prints the CHANGELOG table."
+    tags: [api, input, dag]
+    fields:
+      coverage: "core and sliver DAG input: sizes and times by n, certified Unsat and gated Sat, tree-expansion equivalence, deadline, refusal of foreign or ill-sorted handles, gate negative controls"
+      method: automated-test
+      steps: "run: cargo test -p ordeal --lib shared_tests"
+    links:
+      - type: verifies
+        target: TR-103

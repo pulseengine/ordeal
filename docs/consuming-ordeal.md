@@ -72,6 +72,72 @@ The fragment is the closed loom #246 op set (bit-widths 1 to 128) plus the slive
 Quantifiers, floating-point, optimization, and incremental push/pop are out
 of scope by design.
 
+### Shared terms: build a DAG, not a tree (#374)
+
+`BvTerm` and the sliver's `ArrayTerm` hold their children by `Box`, so a
+subterm used twice is copied twice. When every level of a term reuses the
+level below (a store chain whose stored values are loads from the memory
+below it), the tree is exponential in the number of levels. Build such
+queries in a `TermDag` instead: every constructor takes the handles of
+nodes already built and returns the new node's handle, so a node is built
+once and referenced as often as you like.
+
+```rust
+use ordeal::{Solver, TermDag, CheckResult};
+
+let mut dag = TermDag::new();
+let mut mem = dag.array("mem");
+let a = dag.var("a", 32);
+let v = dag.select(mem, a);          // one node ...
+let one = dag.constant(1, 8);
+let v1 = dag.bvadd(v, one);
+mem = dag.store(mem, a, v1);         // ... referenced by the store ...
+let w = dag.select(mem, a);          // ... and by everything above it
+let goal = dag.ne(w, v1);            // read-over-write: Unsat
+
+match Solver::check_dag(&dag, &[goal]) {
+    CheckResult::Unsat(cert) => { /* certified, as for trees */ }
+    CheckResult::Sat(model)  => { /* counterexample */ }
+    CheckResult::Unknown     => { /* DO NOT optimize */ }
+}
+// Bounded twins: Solver::check_dag_with_deadline / check_dag_with_limit.
+// Solver::from_dag(&dag, &roots) returns a Solver every entry point applies
+// to (check_with_term, check_sliver_with_term, ...), or the refusal.
+```
+
+The constructors are the closed fragment's one for one (`bvadd`, `bvmul`,
+`extract`, `ite`, `eq`, `bvult`, `and`, …) plus `array`, `store`,
+`select` and `pure_call`; no operation is added. What the arena guarantees:
+
+- **No cycles.** A handle exists only once its node does, so every node's
+  operands were built before it.
+- **No mutation.** The arena is append-only; a handle means the same term
+  forever.
+- **No foreign handles.** A handle carries its arena's id; a handle from
+  another arena, or of a node whose construction failed, is refused. A
+  `clone()` is a new arena with a fresh id: the two copies refuse each
+  other's handles, including handles minted before the clone, which
+  belong to the original only.
+- **Sorts checked as you build**, with the rules `Solver::validate` applies
+  to trees; a variable name has one width. A failed node is not built,
+  `TermDag::error` says why, and a query that asserts it (or anything above
+  it) is refused by `Solver::from_dag`.
+
+A node means exactly the tree it expands to (`TermDag::tree_size` counts
+that tree without building it), and the verdict is that tree's, under the
+same trusted gate: certified `Unsat`, gated `Sat`, conservative `Unknown`.
+The one trusted step that differs from tree input is the node-for-node
+copy of the DAG into the kernel's node lists, which takes the place of the
+mirror copy of trees (the trusted base below names both). Every pass visits each DAG node once, so the cost follows the DAG. Two
+costs are the sliver's own and do not shrink with sharing: the kernel's
+extended format lists each `select`'s whole store chain (so `k` selects
+over an `n`-store chain cost `k × n`, the size of the read-over-write
+elimination), and congruence relates every pair of reads of one array.
+`Solver::assertions()` is empty for a DAG solver; a later
+`Solver::assert(tree)` imports the tree into the DAG. An ill-sorted
+`assert` is refused: `Solver::validate` reports it, and every check of
+that solver is `Unknown` from then on.
+
 ### Layout / data-type equivalence (spar #38)
 
 For "does layout A encode the same bits as layout B?" — e.g. spar checking a
@@ -277,7 +343,9 @@ depth and per property. That independence is where your speedup lives:
 - **What you are still trusting.** What stays trusted, on every path,
   unless the consumer checks the echo (next sentence): the SMT-LIB /
   Verus front ends, the 1:1 copy of the trees into the kernel's mirror
-  type (`crates/ordeal/src/mirror.rs`, one `match` arm per constructor),
+  type (`crates/ordeal/src/mirror.rs`, one `match` arm per constructor;
+  for a shared-term DAG, the node-for-node copy in
+  `crates/ordeal/src/shared.rs`),
   and the toolchain — Lean's kernel with its three standard axioms, the
   pinned Charon/Aeneas translation of the Rust source, and rustc. A
   consumer who checks an `unsat` bundle's certified echo against their

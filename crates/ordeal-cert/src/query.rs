@@ -804,8 +804,10 @@ pub struct QueryTerm {
     pub map: Vec<usize>,
     /// Whether this is a sliver bundle's lowered core ([`TERM_ENCODING_V2`]:
     /// hash-consed, with the reads' indices and the calls' arguments
-    /// appended) rather than the assertions flattened 1:1
-    /// ([`TERM_ENCODING`]). The canonical text carries the tag.
+    /// appended), or a shared-term (DAG) query's node list (ordeal #374:
+    /// a node used twice is listed once), rather than the assertions
+    /// flattened 1:1 ([`TERM_ENCODING`]). The canonical text carries the
+    /// tag.
     pub shared: bool,
 }
 

@@ -28,6 +28,9 @@
 //! - [`blast`] — per-op-family bit-blasting rules (term → AIG).
 //! - [`cnf`] — CNF types and the Tseitin encoder (AIG → CNF).
 //! - [`sat`] — the pure-Rust CDCL core (primary engine on every target).
+//! - [`shared`] — shared-term (DAG) input: [`TermDag`], an append-only arena
+//!   with typed handles, for queries whose tree expansion is exponential
+//!   (#374); decided via `Solver::from_dag` / `Solver::check_dag`.
 //! - [`lrat`] — LRAT certificate emission from the CDCL proof trace; the
 //!   `ordeal-lrat` crate (the sole trusted component) validates it before
 //!   any `Unsat` is returned.
@@ -84,6 +87,10 @@ pub mod sat;
 /// In-tree SHA-256 for `ordeal-cert/v1` content hashes (#162 / TR-045):
 /// integrity only, never part of the soundness argument.
 pub mod sha256;
+/// Shared-term (DAG) input for the core and the sliver (issue #374).
+pub mod shared;
+#[cfg(test)]
+mod shared_tests;
 pub mod sliver;
 #[cfg(test)]
 mod sliver_check_tests;
@@ -111,6 +118,7 @@ pub use query::{
     SliverCheckResult, SliverModelRecheckError, SliverRecheckError, SliverSatCertificate,
     TermCertificate, TermCheckResult, TermModelRecheckError, TermRecheckError, TermSatCertificate,
 };
+pub use shared::{ArrayId, BoolId, BvId, DagError, TermDag};
 pub use solver::{Certificate, CertificateError, CheckResult, Model, Solver};
 pub use term::{BoolTerm, BvTerm, Sort};
 pub use witness::{SatCertificate, SatRecheckError, WitnessCheckResult};

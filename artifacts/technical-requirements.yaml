@@ -2493,3 +2493,21 @@ artifacts:
         target: ARC-001
       - type: derives-from
         target: SEAM-LOOM-ORDEAL-001
+
+  - id: TR-103
+    type: sw-req
+    title: "Shared-term (DAG) input: a query is built as a DAG and decided in time and size linear in the DAG, not its tree expansion"
+    status: implemented
+    release: v0.39.0
+    description: "BvTerm, BoolTerm and the sliver's ArrayTerm hold their children by Box, so a subterm used twice is copied twice and a term whose levels reuse the level below is exponential in its depth (issue #374, filed by loom: a chain of stores whose values are loads from the memory below, read back at every level). Requirement: an additive input path builds a query as a DAG - an append-only arena (TermDag) with typed handles that point only backwards, so no cycles and no mutation; foreign or failed handles are refused - with the constructors of the closed op set and the sliver (array, store, select, pure_call) and no new operation; a DAG means exactly its tree expansion and gets the same verdict under the same trusted gate (certified Unsat, gated Sat, conservative Unknown). Every pass between the arena and the SAT search (extraction, the copy into the kernel's node lists, the sliver's array elimination, canonicalization, the query DAG, bit-blasting, the term-to-DAG map the gate re-checks) is memoized by node identity and linear in the DAG; the whole-call deadline of #375 is charged per DAG node. Bounds that are the sliver's own and do not shrink with sharing: the kernel's extended format lists each select's store chain, and congruence relates every pair of reads of one array. The tree entry points are unchanged. Effect: api (additive). Issue #374."
+    tags: [api, input, dag, loom]
+    fields:
+      effect: api
+      priority: should
+      req-type: functional
+      verification-criteria: "A test builds the read-back store chain of n levels (tree size above 2^n) and the core chain x_(i+1) = x_i*x_i + x_i (tree 2*3^n + 2), decides certified Unsat at every n measured (core up to 256 levels, sliver up to 128) and gated Sat at n = 64, asserts the input, the gate's term and the CNF exactly or ratio-linear in n and the time per DAG node (the sliver's whole call: per DAG node plus side-table entry) flat within 6x across a 16x range of n; seeded random DAGs get the verdict of their tree expansion; a deadline a quarter of the lowering answers Unknown within the #375 slack; foreign and ill-sorted handles and a tampered map are refused."
+    links:
+      - type: derives-from
+        target: SEAM-LOOM-ORDEAL-001
+      - type: derives-from
+        target: SYS-006

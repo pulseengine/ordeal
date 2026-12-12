@@ -332,6 +332,12 @@ impl DagBuilder {
         Ok(())
     }
 
+    /// Assert an existing boolean node of this builder (issue #374: the
+    /// shared-term input builds its nodes one at a time, not from a tree).
+    pub fn assert_node(&mut self, node: usize) {
+        self.dag.roots.push(node);
+    }
+
     /// The finished DAG.
     pub fn finish(self) -> Dag {
         self.dag

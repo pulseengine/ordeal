@@ -26,7 +26,9 @@ x-trusted-base: &trusted-base >-
   What stays trusted, on every path, unless the consumer checks the echo
   (next sentence): the SMT-LIB / Verus front ends, the 1:1 copy of the trees
   into the kernel's mirror type (`crates/ordeal/src/mirror.rs`, one `match`
-  arm per constructor), and the toolchain — Lean's kernel with its three
+  arm per constructor;
+  for a shared-term DAG, the node-for-node copy in
+  `crates/ordeal/src/shared.rs`), and the toolchain — Lean's kernel with its three
   standard axioms, the pinned Charon/Aeneas translation of the Rust source,
   and rustc. A consumer who checks an `unsat` bundle's certified echo
   against their own script (`ordeal echo-check`, `ordeal-cert/v5`) trusts,
@@ -114,6 +116,18 @@ claims:
       - kind: count-min
         pattern: 'fn the_mirror_copy_is_a_bijection_on_(closed|extended)_terms'
         glob: ['crates/ordeal/src/**/*.rs']
+        min: 2
+      # The shared-term copy (#374, TR-103): where it sits, in its own words,
+      # and its defence — DAG and tree expansion decided alike.
+      - kind: file-exists
+        path: crates/ordeal/src/shared.rs
+      - kind: count-min
+        pattern: 'like\s+the\s+mirror\s+it\s+is\s+trusted'
+        glob: crates/ordeal/src/shared.rs
+        min: 1
+      - kind: count-min
+        pattern: 'fn a_(core|sliver)_dag_and_its_independent_tree_get_the_same_verdict'
+        glob: crates/ordeal/src/shared_tests.rs
         min: 2
       # The echo exception (TR-098): the command exists, its comparison is
       # the one-direction script, and the spec the printer is proven against.
