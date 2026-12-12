@@ -382,6 +382,7 @@ impl Solver {
             });
             if let Err(e) = sorted.and(imported) {
                 shared.refused.get_or_insert(e);
+                shared.refused_asserts += 1;
             }
             return;
         }
@@ -413,9 +414,18 @@ impl Solver {
     /// [`Solver::from_dag`], the asserted roots).
     pub fn num_assertions(&self) -> usize {
         match &self.shared {
-            Some(s) => s.roots.len(),
+            // A refused `assert` still counts: the query is not empty, it
+            // is refused (never the empty conjunction's trivial `Sat`).
+            Some(s) => s.roots.len() + s.refused_asserts,
             None => self.assertions.len(),
         }
+    }
+
+    /// Whether a later [`Solver::assert`] on a shared-term solver was
+    /// refused (ill-sorted): every check of this solver is then `Unknown`,
+    /// decided before any other step, the empty-query shortcut included.
+    fn dag_refused(&self) -> bool {
+        self.shared.as_ref().is_some_and(|s| s.refused.is_some())
     }
 
     /// Prove two **extended** (sliver) terms equivalent — the sliver twin of
@@ -957,6 +967,12 @@ impl Solver {
     fn solve_core_on(&self, bound: Bound, clock: &mut Clock) -> Outcome {
         use crate::query::{QueryInputs, QuerySatCertificate, QueryTerm, TermSatCertificate};
         use crate::witness::SatCertificate;
+        // A refused assertion is `Unknown` on every entry point, before any
+        // shortcut: the query asserted something ill-sorted, so no verdict
+        // about it — least of all the empty conjunction's `Sat` — is sound.
+        if self.dag_refused() {
+            return Outcome::Unknown;
+        }
         if self.num_assertions() == 0 {
             // An empty conjunction is trivially satisfiable by the empty
             // model: the empty witness re-checks vacuously (no clauses, no
@@ -1658,6 +1674,9 @@ impl Solver {
     #[cfg(all(feature = "cadical", not(target_family = "wasm")))]
     fn solve_core_cadical(&self) -> Outcome {
         use crate::sat_cadical::{self, CadicalVerdict};
+        if self.dag_refused() {
+            return Outcome::Unknown;
+        }
         if self.num_assertions() == 0 {
             return self.solve_core(Bound::None);
         }

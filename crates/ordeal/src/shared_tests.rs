@@ -11,10 +11,9 @@
 //! over the range) or a tree walk (astronomical) does.
 
 use crate::deadline::reads;
-use crate::mirror;
 use crate::query::{SliverCheckResult, TermCheckResult};
 use crate::shared::{ArrayId, BoolId, BvId, DagError, TermDag};
-use crate::sliver::ExtBoolTerm;
+use crate::sliver::{ArrayTerm, ExtBoolTerm, ExtBvTerm, ExtOp};
 use crate::solver::{CheckResult, Solver};
 use crate::term::{BoolTerm, BvTerm, Sort};
 use std::time::{Duration, Instant};
@@ -354,14 +353,51 @@ fn sliver_dag_is_decided_without_the_tree() {
     }
 }
 
+/// `Box::new`, short.
+fn bx<T>(t: T) -> Box<T> {
+    Box::new(t)
+}
+
+/// The read-back chain `v_n != v_0 + n` built directly as `sliver.rs`
+/// trees, without a `TermDag`: what the same query is on main, and an
+/// oracle independent of the DAG builder.
+fn read_back_tree(n: usize) -> ExtBoolTerm {
+    let c = |v: u128, w: u32| {
+        ExtBvTerm::Core(BvTerm::Const {
+            value: v,
+            sort: Sort::new(w),
+        })
+    };
+    let mut mem = ArrayTerm::Var { name: "mem".into() };
+    let v0 = ExtBvTerm::Select {
+        array: bx(mem.clone()),
+        index: bx(c(0x1000_0000, 32)),
+    };
+    let mut v = v0.clone();
+    for k in 0..n {
+        let next = ExtBvTerm::Op(bx(ExtOp::Add(v, c(1, 8))));
+        mem = ArrayTerm::Store {
+            array: bx(mem),
+            index: bx(c(k as u128, 32)),
+            value: bx(next),
+        };
+        v = ExtBvTerm::Select {
+            array: bx(mem.clone()),
+            index: bx(c(k as u128, 32)),
+        };
+    }
+    ExtBoolTerm::Ne(v, ExtBvTerm::Op(bx(ExtOp::Add(v0, c(n as u128, 8)))))
+}
+
 /// On main the read-back chain is an `ArrayTerm` tree: building it alone
-/// doubles per level. At a small n both inputs decide the same verdict.
+/// doubles per level. At a small n both inputs decide the same verdict
+/// (the tree built independently of the DAG builder).
 // rivet: verifies VER-104
 #[test]
 fn sliver_tree_input_matches_the_dag() {
     let n = 8;
     let (dag, root) = read_back_unsat(n);
-    let tree: ExtBoolTerm = dag.to_ext_bool(root);
+    let tree = read_back_tree(n);
     match (
         Solver::check_sliver(&[tree]),
         Solver::check_dag(&dag, &[root]),
@@ -420,7 +456,7 @@ fn tree_vs_dag_measurement() {
         let (td, rd) = fastest(|| Solver::check_dag(&dag, &[root]));
         assert!(matches!(rd, CheckResult::Unsat(_)));
         let tree_t = if n <= 18 {
-            let tree = dag.to_ext_bool(root);
+            let tree = read_back_tree(n);
             let start = Instant::now();
             assert!(matches!(
                 Solver::check_sliver(&[tree]),
@@ -439,6 +475,13 @@ fn tree_vs_dag_measurement() {
 }
 
 // ── Equivalence: a DAG means its tree expansion ─────────────────────────
+//
+// The oracle is INDEPENDENT of the DAG builder: one random recipe is
+// interpreted twice, once through the public `TermDag` constructors and
+// once straight into `term.rs` / `sliver.rs` trees (`Box` constructors, no
+// `shared.rs` code). A builder bug — operands swapped, a store dropped —
+// is then on one side only. (Before review it was circular: the trees came
+// from the DAG itself, so a swapped-operand builder passed.)
 
 /// A tiny xorshift, seeded: the cases are the same on every run.
 struct Rng(u64);
@@ -457,146 +500,242 @@ impl Rng {
     }
 }
 
-/// A random closed DAG over three 4-bit variables: each new node an
-/// operator over EARLIER nodes (reused at random, so subterms are shared),
-/// then two roots comparing earlier nodes.
-fn random_core(rng: &mut Rng) -> (TermDag, Vec<BoolId>) {
+/// A bitvector of the recipe, built both ways.
+type Twin = (BvId, BvTerm);
+
+fn tvar(name: &str, w: u32) -> BvTerm {
+    BvTerm::Var {
+        name: name.into(),
+        sort: Sort::new(w),
+    }
+}
+
+fn tconst(value: u128, w: u32) -> BvTerm {
+    BvTerm::Const {
+        value,
+        sort: Sort::new(w),
+    }
+}
+
+/// A random closed recipe over three 4-bit variables: each step an
+/// operator over EARLIER values (reused at random, so the DAG shares
+/// subterms), then two roots. Returns the DAG, its roots and the trees.
+fn random_core(rng: &mut Rng) -> (TermDag, Vec<BoolId>, Vec<BoolTerm>) {
     let mut dag = TermDag::new();
-    let mut bvs: Vec<BvId> = vec![
-        dag.var("x", 4),
-        dag.var("y", 4),
-        dag.var("z", 4),
-        dag.constant(rng.next() as u128, 4),
+    let k0 = rng.next() as u128 & 0xf;
+    let mut bvs: Vec<Twin> = vec![
+        (dag.var("x", 4), tvar("x", 4)),
+        (dag.var("y", 4), tvar("y", 4)),
+        (dag.var("z", 4), tvar("z", 4)),
+        (dag.constant(k0, 4), tconst(k0, 4)),
     ];
-    let mut bools: Vec<BoolId> = Vec::new();
+    let mut bools: Vec<(BoolId, BoolTerm)> = Vec::new();
     for _ in 0..10 {
-        let a = bvs[rng.below(bvs.len())];
-        let b = bvs[rng.below(bvs.len())];
-        let t = match rng.below(22) {
-            0 => dag.bvadd(a, b),
-            1 => dag.bvsub(a, b),
-            2 => dag.bvmul(a, b),
-            3 => dag.bvudiv(a, b),
-            4 => dag.bvurem(a, b),
-            5 => dag.bvand(a, b),
-            6 => dag.bvor(a, b),
-            7 => dag.bvxor(a, b),
-            8 => dag.bvshl(a, b),
-            9 => dag.bvashr(a, b),
-            10 => dag.bvneg(a),
+        let (a, ta) = bvs[rng.below(bvs.len())].clone();
+        let (b, tb) = bvs[rng.below(bvs.len())].clone();
+        let (ta, tb) = (bx(ta), bx(tb));
+        let t: Twin = match rng.below(22) {
+            0 => (dag.bvadd(a, b), BvTerm::Add(ta, tb)),
+            1 => (dag.bvsub(a, b), BvTerm::Sub(ta, tb)),
+            2 => (dag.bvmul(a, b), BvTerm::Mul(ta, tb)),
+            3 => (dag.bvudiv(a, b), BvTerm::Udiv(ta, tb)),
+            4 => (dag.bvurem(a, b), BvTerm::Urem(ta, tb)),
+            5 => (dag.bvand(a, b), BvTerm::And(ta, tb)),
+            6 => (dag.bvor(a, b), BvTerm::Or(ta, tb)),
+            7 => (dag.bvxor(a, b), BvTerm::Xor(ta, tb)),
+            8 => (dag.bvshl(a, b), BvTerm::Shl(ta, tb)),
+            9 => (dag.bvashr(a, b), BvTerm::Ashr(ta, tb)),
+            10 => (dag.bvneg(a), BvTerm::Neg(ta)),
             11 => {
                 let lo = dag.extract(1, 0, a);
                 let hi = dag.extract(3, 2, b);
-                dag.concat(hi, lo)
+                let t = BvTerm::Concat(
+                    bx(BvTerm::Extract {
+                        hi: 3,
+                        lo: 2,
+                        arg: tb,
+                    }),
+                    bx(BvTerm::Extract {
+                        hi: 1,
+                        lo: 0,
+                        arg: ta,
+                    }),
+                );
+                (dag.concat(hi, lo), t)
             }
             12 => {
                 let c = dag.bvult(a, b);
-                bools.push(c);
-                dag.ite(c, a, b)
+                let tc = BoolTerm::Ult(ta.clone(), tb.clone());
+                bools.push((c, tc.clone()));
+                let t = BvTerm::Ite {
+                    cond: bx(tc),
+                    then_: ta,
+                    else_: tb,
+                };
+                (dag.ite(c, a, b), t)
             }
-            13 => dag.bvlshr(a, b),
-            14 => dag.bvrotr(a, b),
-            15 => dag.bvrotl(a, b),
-            16 => dag.bvsdiv(a, b),
-            17 => dag.bvsrem(a, b),
-            18 => dag.bvnot(a),
+            13 => (dag.bvlshr(a, b), BvTerm::Lshr(ta, tb)),
+            14 => (dag.bvrotr(a, b), BvTerm::Rotr(ta, tb)),
+            15 => (dag.bvrotl(a, b), BvTerm::Rotl(ta, tb)),
+            16 => (dag.bvsdiv(a, b), BvTerm::Sdiv(ta, tb)),
+            17 => (dag.bvsrem(a, b), BvTerm::Srem(ta, tb)),
+            18 => (dag.bvnot(a), BvTerm::Not(ta)),
             19 => {
                 let s = dag.extract(2, 1, a);
-                dag.zero_ext(2, s)
+                let t = BvTerm::ZeroExt {
+                    by: 2,
+                    arg: bx(BvTerm::Extract {
+                        hi: 2,
+                        lo: 1,
+                        arg: ta,
+                    }),
+                };
+                (dag.zero_ext(2, s), t)
             }
             20 => {
                 // A constant-only subterm: canonicalization folds it.
-                let k = dag.constant(rng.next() as u128, 4);
-                let c = bvs[3];
-                dag.bvmul(k, c)
+                let k = rng.next() as u128 & 0xf;
+                let kd = dag.constant(k, 4);
+                let (c, tc) = bvs[3].clone();
+                (dag.bvmul(kd, c), BvTerm::Mul(bx(tconst(k, 4)), bx(tc)))
             }
             _ => {
                 let s = dag.extract(2, 0, a);
-                dag.sign_ext(1, s)
+                let t = BvTerm::SignExt {
+                    by: 1,
+                    arg: bx(BvTerm::Extract {
+                        hi: 2,
+                        lo: 0,
+                        arg: ta,
+                    }),
+                };
+                (dag.sign_ext(1, s), t)
             }
         };
         bvs.push(t);
     }
-    let mut roots = Vec::new();
+    let (mut roots, mut trees) = (Vec::new(), Vec::new());
     for _ in 0..2 {
-        let a = bvs[bvs.len() - 1 - rng.below(4)];
-        let b = bvs[rng.below(bvs.len())];
-        let r = match rng.below(7) {
-            6 => dag.bvsge(a, b),
-            0 => dag.eq(a, b),
-            1 => dag.ne(a, b),
-            2 => dag.bvule(a, b),
-            3 => dag.bvsgt(a, b),
+        let (a, ta) = bvs[bvs.len() - 1 - rng.below(4)].clone();
+        let (b, tb) = bvs[rng.below(bvs.len())].clone();
+        let (ta, tb) = (bx(ta), bx(tb));
+        let (r, t) = match rng.below(7) {
+            0 => (dag.eq(a, b), BoolTerm::Eq(ta, tb)),
+            1 => (dag.ne(a, b), BoolTerm::Ne(ta, tb)),
+            2 => (dag.bvule(a, b), BoolTerm::Ule(ta, tb)),
+            3 => (dag.bvsgt(a, b), BoolTerm::Sgt(ta, tb)),
             4 => {
                 let c = dag.bvslt(a, b);
-                match bools.last() {
-                    Some(&d) => dag.or(c, d),
-                    None => dag.not(c),
+                let tc = BoolTerm::Slt(ta, tb);
+                match bools.last().cloned() {
+                    Some((d, td)) => (dag.or(c, d), BoolTerm::Or(bx(tc), bx(td))),
+                    None => (dag.not(c), BoolTerm::Not(bx(tc))),
                 }
             }
-            _ => {
+            5 => {
                 let c = dag.bvuge(a, b);
                 let d = dag.ne(b, a);
-                dag.and(c, d)
+                let t = BoolTerm::And(
+                    bx(BoolTerm::Uge(ta.clone(), tb.clone())),
+                    bx(BoolTerm::Ne(tb, ta)),
+                );
+                (dag.and(c, d), t)
             }
+            _ => (dag.bvsge(a, b), BoolTerm::Sge(ta, tb)),
         };
         roots.push(r);
+        trees.push(t);
     }
-    (dag, roots)
+    (dag, roots, trees)
 }
 
-/// A random sliver DAG: stores at constant and symbolic BV32 indices over
-/// one base array, values that are earlier reads or calls (so chains
-/// nest), and roots comparing reads.
-fn random_sliver(rng: &mut Rng) -> (TermDag, Vec<BoolId>) {
+/// A random sliver recipe: stores at constant and symbolic BV32 indices
+/// over one base array, values that are earlier reads, calls or sums (so
+/// chains nest and calls take reads), and roots comparing reads; built
+/// through `TermDag` and, separately, as `ArrayTerm` / `ExtBvTerm` trees.
+fn random_sliver(rng: &mut Rng) -> (TermDag, Vec<BoolId>, Vec<ExtBoolTerm>) {
+    let core = ExtBvTerm::Core;
     let mut dag = TermDag::new();
-    let idx: Vec<BvId> = vec![
-        dag.constant(0, 32),
-        dag.constant(1, 32),
-        dag.var("i", 32),
-        dag.var("j", 32),
+    let idx: Vec<(BvId, ExtBvTerm)> = vec![
+        (dag.constant(0, 32), core(tconst(0, 32))),
+        (dag.constant(1, 32), core(tconst(1, 32))),
+        (dag.var("i", 32), core(tvar("i", 32))),
+        (dag.var("j", 32), core(tvar("j", 32))),
     ];
-    let mut vals: Vec<BvId> = vec![dag.var("a", 8), dag.var("b", 8), dag.constant(5, 8)];
-    let mut mems: Vec<ArrayId> = vec![dag.array("m")];
+    let mut vals: Vec<(BvId, ExtBvTerm)> = vec![
+        (dag.var("a", 8), core(tvar("a", 8))),
+        (dag.var("b", 8), core(tvar("b", 8))),
+        (dag.constant(5, 8), core(tconst(5, 8))),
+    ];
+    let mut mems: Vec<(ArrayId, ArrayTerm)> =
+        vec![(dag.array("m"), ArrayTerm::Var { name: "m".into() })];
     for _ in 0..6 {
-        let m = mems[rng.below(mems.len())];
-        match rng.below(5) {
+        let (m, tm) = mems[rng.below(mems.len())].clone();
+        let (i, ti) = idx[rng.below(idx.len())].clone();
+        let (x, tx) = vals[rng.below(vals.len())].clone();
+        let (y, ty) = vals[rng.below(vals.len())].clone();
+        match rng.below(6) {
             0 => {
-                let v = vals[rng.below(vals.len())];
-                mems.push(dag.store(m, idx[rng.below(idx.len())], v));
+                let t = ArrayTerm::Store {
+                    array: bx(tm),
+                    index: bx(ti),
+                    value: bx(tx),
+                };
+                mems.push((dag.store(m, i, x), t));
             }
-            1 => vals.push(dag.select(m, idx[rng.below(idx.len())])),
+            1 => {
+                let t = ExtBvTerm::Select {
+                    array: bx(tm),
+                    index: bx(ti),
+                };
+                vals.push((dag.select(m, i), t));
+            }
             // Uninterpreted calls: `f` of one byte, `g` of a byte and an
             // index (shared arguments make congruent pairs).
             2 => {
-                let x = vals[rng.below(vals.len())];
-                vals.push(dag.pure_call("f", &[x], 8));
+                let t = ExtBvTerm::PureCall {
+                    name: "f".into(),
+                    args: vec![tx],
+                    sort: Sort::new(8),
+                };
+                vals.push((dag.pure_call("f", &[x], 8), t));
             }
             3 => {
-                let x = vals[rng.below(vals.len())];
-                let i = idx[rng.below(idx.len())];
                 let r = dag.pure_call("g", &[x, i], 16);
-                vals.push(dag.extract(7, 0, r));
+                let t = ExtBvTerm::Op(bx(ExtOp::Extract {
+                    hi: 7,
+                    lo: 0,
+                    arg: ExtBvTerm::PureCall {
+                        name: "g".into(),
+                        args: vec![tx, ti],
+                        sort: Sort::new(16),
+                    },
+                }));
+                vals.push((dag.extract(7, 0, r), t));
             }
-            _ => {
-                let x = vals[rng.below(vals.len())];
-                let y = vals[rng.below(vals.len())];
-                vals.push(dag.bvadd(x, y));
-            }
+            4 => vals.push((dag.bvsub(x, y), ExtBvTerm::Op(bx(ExtOp::Sub(tx, ty))))),
+            _ => vals.push((dag.bvadd(x, y), ExtBvTerm::Op(bx(ExtOp::Add(tx, ty))))),
         }
     }
-    let mut roots = Vec::new();
+    let (mut roots, mut trees) = (Vec::new(), Vec::new());
     for _ in 0..2 {
-        let m = mems[rng.below(mems.len())];
-        let r = dag.select(m, idx[rng.below(idx.len())]);
-        let other = vals[rng.below(vals.len())];
-        roots.push(if rng.below(2) == 0 {
-            dag.eq(r, other)
+        let (m, tm) = mems[rng.below(mems.len())].clone();
+        let (i, ti) = idx[rng.below(idx.len())].clone();
+        let (o, to) = vals[rng.below(vals.len())].clone();
+        let r = dag.select(m, i);
+        let tr = ExtBvTerm::Select {
+            array: bx(tm),
+            index: bx(ti),
+        };
+        if rng.below(2) == 0 {
+            roots.push(dag.eq(r, o));
+            trees.push(ExtBoolTerm::Eq(tr, to));
         } else {
-            dag.ne(r, other)
-        });
+            roots.push(dag.ne(r, o));
+            trees.push(ExtBoolTerm::Ne(tr, to));
+        }
     }
-    (dag, roots)
+    (dag, roots, trees)
 }
 
 fn kind(r: &CheckResult) -> &'static str {
@@ -607,24 +746,25 @@ fn kind(r: &CheckResult) -> &'static str {
     }
 }
 
-/// For seeded random DAGs — closed and sliver — the DAG input and its tree
-/// expansion get the same verdict, neither is `Unknown`, every `Unsat`
-/// certificate re-checks, and a DAG model satisfies the tree.
-// rivet: verifies VER-104
-#[test]
-fn a_dag_and_its_tree_expansion_get_the_same_verdict() {
-    let mut rng = Rng(0x374_0374_0374);
-    let mut tally = [0usize; 2];
-    let cases = std::env::var("ORDEAL_DAG_CASES")
+/// How many times the default case count to run (`ORDEAL_DAG_CASES`).
+fn case_factor() -> usize {
+    std::env::var("ORDEAL_DAG_CASES")
         .ok()
         .and_then(|v| v.parse().ok())
-        .unwrap_or(1usize);
-    for case in 0..150 * cases {
-        let (dag, roots) = random_core(&mut rng);
-        let trees: Vec<BoolTerm> = roots
-            .iter()
-            .map(|&r| mirror::to_bool(&mirror::of_ext_bool(&dag.to_ext_bool(r))).expect("closed"))
-            .collect();
+        .unwrap_or(1)
+}
+
+/// For seeded random closed recipes, the DAG built through `TermDag` and
+/// the tree built independently from `term.rs` get the same verdict,
+/// neither is `Unknown`, every `Unsat` certificate re-checks, and the DAG
+/// model satisfies the independent tree.
+// rivet: verifies VER-104
+#[test]
+fn a_core_dag_and_its_independent_tree_get_the_same_verdict() {
+    let mut rng = Rng(0x374_0374_0374);
+    let mut tally = [0usize; 2];
+    for case in 0..150 * case_factor() {
+        let (dag, roots, trees) = random_core(&mut rng);
         let mut s = Solver::new();
         for t in &trees {
             s.assert(t.clone());
@@ -663,10 +803,18 @@ fn a_dag_and_its_tree_expansion_get_the_same_verdict() {
         tally[0] > 10 && tally[1] > 10,
         "both verdicts exercised: {tally:?}"
     );
+}
+
+/// The sliver twin: random recipes over stores, selects and calls, the
+/// trees built as `ArrayTerm` / `ExtBvTerm` directly; same verdict, every
+/// `Unsat` re-checks, and the pulled-back DAG model satisfies the trees.
+// rivet: verifies VER-104
+#[test]
+fn a_sliver_dag_and_its_independent_tree_get_the_same_verdict() {
+    let mut rng = Rng(0x0374_5117_e400);
     let mut tally = [0usize; 2];
-    for case in 0..120 * cases {
-        let (dag, roots) = random_sliver(&mut rng);
-        let trees: Vec<ExtBoolTerm> = roots.iter().map(|&r| dag.to_ext_bool(r)).collect();
+    for case in 0..150 * case_factor() {
+        let (dag, roots, trees) = random_sliver(&mut rng);
         let (a, b) = (
             Solver::check_sliver(&trees),
             Solver::check_dag(&dag, &roots),
@@ -917,4 +1065,136 @@ fn assert_extends_a_dag_query() {
         CheckResult::Unsat(cert) => cert.recheck().expect("certificate"),
         other => panic!("x > 5 and x < 3 is Unsat, got {}", kind(&other)),
     }
+}
+
+/// Review finding (#374): a refused `assert` on a DAG solver must make
+/// every check `Unknown` — before the empty-query shortcut, which once
+/// answered `Sat` for `from_dag(&dag, &[])` plus an ill-sorted assert.
+// rivet: verifies VER-104
+#[test]
+fn a_refused_assert_on_a_dag_solver_is_unknown_everywhere() {
+    let ill = || {
+        BoolTerm::Eq(
+            Box::new(BvTerm::Add(Box::new(tvar("p", 8)), Box::new(tvar("q", 16)))),
+            Box::new(tconst(0, 8)),
+        )
+    };
+    let all = |s: &Solver, what: &str| {
+        assert!(s.validate().is_err(), "{what}: validate reports it");
+        assert!(s.num_assertions() > 0, "{what}: the query is not empty");
+        for (entry, r) in [
+            ("check", s.check()),
+            ("check_with_limit", s.check_with_limit(1_000_000)),
+            ("check_with_deadline", s.check_with_deadline(600_000)),
+        ] {
+            assert!(
+                matches!(r, CheckResult::Unknown),
+                "{what}: {entry} must be Unknown, got {}",
+                kind(&r)
+            );
+        }
+        assert!(matches!(s.check_with_term(), TermCheckResult::Unknown));
+        assert!(matches!(
+            s.check_sliver_with_term(),
+            SliverCheckResult::Unknown
+        ));
+        assert!(matches!(
+            s.check_with_query(),
+            crate::query::QueryCheckResult::Unknown
+        ));
+        assert!(matches!(
+            s.check_with_witness(),
+            crate::witness::WitnessCheckResult::Unknown
+        ));
+    };
+    // (a) no roots, then an ill-sorted assert.
+    let dag = TermDag::new();
+    let mut s = Solver::from_dag(&dag, &[]).expect("valid");
+    assert!(matches!(s.check(), CheckResult::Sat(_)), "empty is Sat");
+    s.assert(ill());
+    all(&s, "no roots");
+    // (b) a satisfiable root, then an ill-sorted assert.
+    let mut d = TermDag::new();
+    let x = d.var("x", 8);
+    let five = d.constant(5, 8);
+    let root = d.bvugt(x, five);
+    let mut s = Solver::from_dag(&d, &[root]).expect("valid");
+    s.assert(ill());
+    all(&s, "a root");
+    // A refused assert followed by a well-sorted one stays refused.
+    s.assert(BoolTerm::Eq(bx(tvar("x", 8)), bx(tconst(9, 8))));
+    all(&s, "a root, refused then sorted");
+    // (b') a sliver root, then an ill-sorted assert.
+    let mut d = TermDag::new();
+    let m = d.array("m");
+    let i = d.var("i", 32);
+    let r = d.select(m, i);
+    let z = d.constant(0, 8);
+    let root = d.eq(r, z);
+    let mut s = Solver::from_dag(&d, &[root]).expect("valid");
+    s.assert(ill());
+    all(&s, "a sliver root");
+    // A name at a second width is refused the same way.
+    let mut s = Solver::from_dag(&TermDag::new(), &[]).expect("valid");
+    s.assert(BoolTerm::Eq(bx(tvar("w", 8)), bx(tconst(0, 8))));
+    s.assert(BoolTerm::Eq(bx(tvar("w", 16)), bx(tconst(0, 16))));
+    all(&s, "a name at two widths");
+    // The tree solvers keep their behaviour: an empty tree or sliver
+    // solver plus an ill-sorted assert is Unknown too (audit).
+    let mut s = Solver::new();
+    s.assert(ill());
+    assert!(matches!(s.check(), CheckResult::Unknown));
+    let mut s = Solver::from_sliver(&[]).expect("empty sliver");
+    s.assert(ill());
+    assert!(matches!(s.check(), CheckResult::Unknown));
+    assert!(matches!(
+        s.check_with_deadline(600_000),
+        CheckResult::Unknown
+    ));
+}
+
+/// Review finding (#374): a clone is a new arena. After both copies grow,
+/// a handle of one is refused by the other (`ForeignHandle`), never
+/// aliased onto a different node; handles from before the clone belong to
+/// the original only.
+// rivet: verifies VER-104
+#[test]
+fn a_cloned_arena_refuses_the_other_copys_handles() {
+    let mut a = TermDag::new();
+    let x = a.var("x", 8);
+    let mut b = a.clone();
+    // Diverge: the same index now names different nodes in each copy.
+    let ka = a.constant(1, 8);
+    let kb = b.var("y", 8);
+    assert_eq!(a.len(), b.len());
+    let in_b = b.bvadd(ka, kb);
+    assert_eq!(b.error(), Some(&DagError::ForeignHandle));
+    let rb = b.eq(in_b, in_b);
+    assert!(Solver::from_dag(&b, &[rb]).is_err());
+    let mut a2 = a.clone();
+    let _ = a2.bvadd(x, x);
+    assert_eq!(
+        a2.error(),
+        Some(&DagError::ForeignHandle),
+        "a pre-clone handle belongs to the original only"
+    );
+    let r = a.eq(kb, ka);
+    assert_eq!(a.error(), Some(&DagError::ForeignHandle));
+    assert!(Solver::from_dag(&a, &[r]).is_err());
+    // A root of one copy is refused by the other.
+    let mut c = TermDag::new();
+    let cx = c.var("x", 8);
+    let root = c.ne(cx, cx);
+    let mut d = c.clone();
+    assert!(Solver::from_dag(&d, &[root]).is_err());
+    assert!(matches!(
+        Solver::check_dag(&c, &[root]),
+        CheckResult::Unsat(_)
+    ));
+    let dx = d.var("x", 8);
+    let droot = d.ne(dx, dx);
+    assert!(matches!(
+        Solver::check_dag(&d, &[droot]),
+        CheckResult::Unsat(_)
+    ));
 }

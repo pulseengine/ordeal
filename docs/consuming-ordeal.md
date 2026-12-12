@@ -114,7 +114,10 @@ The constructors are the closed fragment's one for one (`bvadd`, `bvmul`,
 - **No mutation.** The arena is append-only; a handle means the same term
   forever.
 - **No foreign handles.** A handle carries its arena's id; a handle from
-  another arena, or of a node whose construction failed, is refused.
+  another arena, or of a node whose construction failed, is refused. A
+  `clone()` is a new arena with a fresh id: the two copies refuse each
+  other's handles, including handles minted before the clone, which
+  belong to the original only.
 - **Sorts checked as you build**, with the rules `Solver::validate` applies
   to trees; a variable name has one width. A failed node is not built,
   `TermDag::error` says why, and a query that asserts it (or anything above
@@ -131,7 +134,9 @@ extended format lists each `select`'s whole store chain (so `k` selects
 over an `n`-store chain cost `k × n`, the size of the read-over-write
 elimination), and congruence relates every pair of reads of one array.
 `Solver::assertions()` is empty for a DAG solver; a later
-`Solver::assert(tree)` imports the tree into the DAG.
+`Solver::assert(tree)` imports the tree into the DAG. An ill-sorted
+`assert` is refused: `Solver::validate` reports it, and every check of
+that solver is `Unknown` from then on.
 
 ### Layout / data-type equivalence (spar #38)
 

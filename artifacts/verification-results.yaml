@@ -3837,10 +3837,36 @@ artifacts:
     title: "VER-104 pass: a DAG whose tree is exponential is decided in size and time linear in the DAG, with its tree expansion's verdict"
     status: implemented
     fields:
-      evidence: "cargo test -p ordeal --locked --no-fail-fast: 318 lib tests passed (6 ignored), every integration test passed; shared_tests 9 passed, 1 ignored (the measurement). Debug sizes: core x_(i+1) = x_i*x_i + x_i, n = 16..256: DAG 36..516 nodes (2n + 4), CNF 7 970..121 730 clauses, from_dag + lowering 2.3..36 ms, certified check 5.7..89 ms, tree 8.6e7..>2^127 nodes. Sliver read-back store chain, n = 8..128: DAG 39..519 nodes (4n + 7), side table 72..16 512 (n(n+1)), core term 22..262 nodes, CNF 803..10 835 clauses, lowering 0.35..4.6 ms, certified check 8..750 ms (at n = 128 about 500 ms SAT search, 250 ms trusted re-check). Release, tree input vs DAG input, certified Unsat: core n = 12 3.29 s vs 0.61 ms, n = 128 infeasible vs 5.9 ms; sliver n = 14 19.3 ms vs 3.3 ms, n = 256 infeasible vs 116 ms. Equivalence: 150 core + 120 sliver seeded random DAGs per run all match their tree expansion; a 20x sweep (3 000 + 2 400) matched too (run before pure_call was added to the sliver generator; the gate run includes it). Deadline a quarter of the lowering: Unknown within the #375 slack, clock read. Negative controls: Tamper::MapEntry and Tamper::ExtMap on DAG queries give Unknown; foreign, ill-sorted, two-width, bad-array-sort and inconsistent-call handles refused. clippy (3 feature sets), wasm32-wasip2 build, citation gate, claim-check 68/68 exit 0."
+      evidence: "cargo test -p ordeal --locked --no-fail-fast: 318 lib tests passed (6 ignored), every integration test passed; shared_tests 9 passed, 1 ignored (the measurement). Debug sizes: core x_(i+1) = x_i*x_i + x_i, n = 16..256: DAG 36..516 nodes (2n + 4), CNF 7 970..121 730 clauses, from_dag + lowering 2.3..36 ms, certified check 5.7..89 ms, tree 8.6e7..>2^127 nodes. Sliver read-back store chain, n = 8..128: DAG 39..519 nodes (4n + 7), side table 72..16 512 (n(n+1)), core term 22..262 nodes, CNF 803..10 835 clauses, lowering 0.35..4.6 ms, certified check 8..750 ms (at n = 128 about 500 ms SAT search, 250 ms trusted re-check). Release, tree input vs DAG input, certified Unsat: core n = 12 3.29 s vs 0.61 ms, n = 128 infeasible vs 5.9 ms; sliver n = 14 19.3 ms vs 3.3 ms, n = 256 infeasible vs 116 ms. Equivalence: 150 core + 120 sliver seeded random DAGs per run all match their tree expansion; a 20x sweep (3 000 + 2 400) matched too (run before pure_call was added to the sliver generator; the gate run includes it). Deadline a quarter of the lowering: Unknown within the #375 slack, clock read. Negative controls: Tamper::MapEntry and Tamper::ExtMap on DAG queries give Unknown; foreign, ill-sorted, two-width, bad-array-sort and inconsistent-call handles refused. clippy (3 feature sets), wasm32-wasip2 build, citation gate, claim-check 68/68 exit 0. Superseded by the review re-run of 2026-12-12: this run's equivalence oracle was circular (its trees were expanded from the DAG itself, so a planted bv_binary operand-swap mutant still passed it), and an ill-sorted assert on an empty DAG solver could return Sat."
       verdict: pass
     links:
       - type: result-of
         target: VER-104
       - type: part-of-execution
         target: VE-085
+
+  - id: VE-086
+    type: verification-execution
+    title: "Review re-run of VER-104: refused-assert regression, clone aliasing, independent equivalence oracle with planted mutants"
+    status: implemented
+    fields:
+      environment: macOS arm64, rustc 1.100.0, debug build, nice -n 19, CARGO_BUILD_JOBS=2
+      executor: local
+      timestamp: 2026-12-12 00:32:03+00:00
+      version: 2024192 + review fixes (feat/374-shared-term-input)
+    links:
+      - type: traces-to
+        target: TR-103
+
+  - id: VV-164
+    type: verification-verdict
+    title: "VER-104 pass after review: refused asserts are Unknown, clones never alias, and the equivalence oracle catches planted builder mutants"
+    status: implemented
+    fields:
+      evidence: "cargo test -p ordeal --lib shared_tests: 12 passed, 1 ignored, exit 0. Full cargo test -p ordeal --locked --no-fail-fast exit 0 (321 lib tests passed, 6 ignored; every integration test passed). Mutant 1 (reviewer's): bv_binary built DagNode ctor(y, x) instead of (x, y); shared_tests exit 101, 3 failed: a_core_dag_and_its_independent_tree_get_the_same_verdict (core case 0: the DAG model does not satisfy the tree), a_sliver_dag_and_its_independent_tree_get_the_same_verdict (sliver case 6), assert_extends_a_dag_query; before the rework only assert_extends_a_dag_query failed. Mutant 2: TermDag::select read the array below the top store; exit 101, 5 failed: a_sliver_dag_and_its_independent_tree_get_the_same_verdict (sliver case 15: the pulled-back model does not satisfy the tree), sliver_dag_is_decided_without_the_tree, sliver_tree_input_matches_the_dag, the_trusted_gate_rejects_a_tampered_dag_certificate, a_short_deadline_bounds_a_dag_query. Both reverted with git checkout from the staged fix. Control: with the refusal guard and the refused-assert count removed, a_refused_assert_on_a_dag_solver_is_unknown_everywhere fails (exit 101). Gates: fmt, clippy default, clippy cert-bundle+cadical, clippy oracle+cadical+cert-bundle, cadical tests, wasm32-wasip2 build, citation gate (VER-104 -> 13 tests), claim-check 68/68, rivet validate: all exit 0."
+      verdict: pass
+    links:
+      - type: result-of
+        target: VER-104
+      - type: part-of-execution
+        target: VE-086

@@ -26,7 +26,8 @@
 //! - **No foreign handles.** Every handle carries the id of the arena that
 //!   issued it; a handle from another arena, or the handle of a node whose
 //!   construction failed, is refused (it can never alias a node of this
-//!   arena).
+//!   arena). A clone is a new arena with a fresh id, so two copies that
+//!   diverge refuse each other's handles.
 //! - **Well-sorted at construction.** Each node's sort is computed from its
 //!   operands' when it is built, with the evaluator's rules (`eval::bv_sort`)
 //!   and the sliver's (BV32 indices, BV8 values, one signature per
@@ -203,7 +204,6 @@ enum Item {
 /// The constructors are the closed fragment's (`term.rs`) one for one —
 /// no operation is added — plus the sliver's `array` / `store` / `select`
 /// / `pure_call`.
-#[derive(Clone)]
 pub struct TermDag {
     id: usize,
     items: Vec<Item>,
@@ -301,6 +301,34 @@ fn remap(n: &DagNode, f: impl Fn(usize) -> usize) -> DagNode {
 /// errors.
 fn op_name(n: &DagNode) -> &'static str {
     crate::query::node_op(n).0
+}
+
+/// A clone is a NEW arena with the same nodes under a fresh id: the two
+/// diverge independently, so a handle minted by either is refused by the
+/// other ([`DagError::ForeignHandle`]) — including the handles minted
+/// before the clone, which belong to the original only. (Equal ids would
+/// let a handle of one copy name a different node of the other once both
+/// had grown.)
+impl Clone for TermDag {
+    fn clone(&self) -> Self {
+        TermDag {
+            id: NEXT_DAG.fetch_add(1, Ordering::Relaxed),
+            items: self.items.clone(),
+            widths: self.widths.clone(),
+            bits: self.bits.clone(),
+            consts: self.consts.clone(),
+            vars: self.vars.clone(),
+            var_index: self.var_index.clone(),
+            var_of: self.var_of.clone(),
+            arrays: self.arrays.clone(),
+            array_index: self.array_index.clone(),
+            funcs: self.funcs.clone(),
+            func_index: self.func_index.clone(),
+            args: self.args.clone(),
+            memo: self.memo.clone(),
+            error: self.error.clone(),
+        }
+    }
 }
 
 impl TermDag {
@@ -1227,120 +1255,6 @@ impl TermDag {
     fn has_sliver(&self) -> bool {
         self.items.iter().any(|it| !matches!(it, Item::Core(_)))
     }
-
-    /// The tree `root` expands to (crate tests only: it is exponentially
-    /// larger than the DAG for the queries this module exists for).
-    #[cfg(test)]
-    pub(crate) fn to_ext_bool(&self, root: BoolId) -> ExtBoolTerm {
-        self.ext_bool_at(root.ix)
-    }
-
-    #[cfg(test)]
-    fn ext_bv_at(&self, i: usize) -> ExtBvTerm {
-        use DagNode as N;
-        let e = |a: usize| self.ext_bv_at(a);
-        let op = |o: ExtOp| ExtBvTerm::Op(Box::new(o));
-        match &self.items[i] {
-            Item::Core(N::Var(w)) => ExtBvTerm::Core(BvTerm::Var {
-                name: self.vars[self.var_of[&i]].0.clone(),
-                sort: Sort::new(*w as u32),
-            }),
-            Item::Core(N::Const(s, w)) => ExtBvTerm::Core(BvTerm::Const {
-                value: bits_value(&self.bits, *s, *w),
-                sort: Sort::new(*w as u32),
-            }),
-            Item::Core(n) => match *n {
-                N::Add(a, b) => op(ExtOp::Add(e(a), e(b))),
-                N::Sub(a, b) => op(ExtOp::Sub(e(a), e(b))),
-                N::Mul(a, b) => op(ExtOp::Mul(e(a), e(b))),
-                N::Udiv(a, b) => op(ExtOp::Udiv(e(a), e(b))),
-                N::Urem(a, b) => op(ExtOp::Urem(e(a), e(b))),
-                N::Sdiv(a, b) => op(ExtOp::Sdiv(e(a), e(b))),
-                N::Srem(a, b) => op(ExtOp::Srem(e(a), e(b))),
-                N::And(a, b) => op(ExtOp::And(e(a), e(b))),
-                N::Or(a, b) => op(ExtOp::Or(e(a), e(b))),
-                N::Xor(a, b) => op(ExtOp::Xor(e(a), e(b))),
-                N::Shl(a, b) => op(ExtOp::Shl(e(a), e(b))),
-                N::Lshr(a, b) => op(ExtOp::Lshr(e(a), e(b))),
-                N::Ashr(a, b) => op(ExtOp::Ashr(e(a), e(b))),
-                N::Rotr(a, b) => op(ExtOp::Rotr(e(a), e(b))),
-                N::Rotl(a, b) => op(ExtOp::Rotl(e(a), e(b))),
-                N::Concat(a, b) => op(ExtOp::Concat(e(a), e(b))),
-                N::BvNot(a) => op(ExtOp::Not(e(a))),
-                N::Neg(a) => op(ExtOp::Neg(e(a))),
-                N::Extract(hi, lo, a) => op(ExtOp::Extract {
-                    hi: hi as u32,
-                    lo: lo as u32,
-                    arg: e(a),
-                }),
-                N::ZeroExt(a, by) => op(ExtOp::ZeroExt {
-                    by: by as u32,
-                    arg: e(a),
-                }),
-                N::SignExt(a, by) => op(ExtOp::SignExt {
-                    by: by as u32,
-                    arg: e(a),
-                }),
-                N::Ite(c, t, f) => op(ExtOp::Ite {
-                    cond: self.ext_bool_at(c),
-                    then_: e(t),
-                    else_: e(f),
-                }),
-                _ => unreachable!("a boolean node under a bitvector"),
-            },
-            Item::Select(a, x) => ExtBvTerm::Select {
-                array: Box::new(self.array_at(*a)),
-                index: Box::new(e(*x)),
-            },
-            Item::Call(f, s, k, w) => ExtBvTerm::PureCall {
-                name: self.funcs[*f].0.clone(),
-                args: self.args[*s..*s + *k].iter().map(|&a| e(a)).collect(),
-                sort: Sort::new(*w),
-            },
-            Item::Array(_) | Item::Store(..) => unreachable!("an array under a bitvector"),
-        }
-    }
-
-    #[cfg(test)]
-    fn array_at(&self, i: usize) -> ArrayTerm {
-        match &self.items[i] {
-            Item::Array(a) => ArrayTerm::Var {
-                name: self.arrays[*a].clone(),
-            },
-            Item::Store(a, x, v) => ArrayTerm::Store {
-                array: Box::new(self.array_at(*a)),
-                index: Box::new(self.ext_bv_at(*x)),
-                value: Box::new(self.ext_bv_at(*v)),
-            },
-            _ => unreachable!("a bitvector under an array"),
-        }
-    }
-
-    #[cfg(test)]
-    fn ext_bool_at(&self, i: usize) -> ExtBoolTerm {
-        use DagNode as N;
-        let e = |a: usize| self.ext_bv_at(a);
-        let b = |a: usize| Box::new(self.ext_bool_at(a));
-        match &self.items[i] {
-            Item::Core(n) => match *n {
-                N::Eq(x, y) => ExtBoolTerm::Eq(e(x), e(y)),
-                N::Ne(x, y) => ExtBoolTerm::Ne(e(x), e(y)),
-                N::Ult(x, y) => ExtBoolTerm::Ult(e(x), e(y)),
-                N::Ule(x, y) => ExtBoolTerm::Ule(e(x), e(y)),
-                N::Ugt(x, y) => ExtBoolTerm::Ugt(e(x), e(y)),
-                N::Uge(x, y) => ExtBoolTerm::Uge(e(x), e(y)),
-                N::Slt(x, y) => ExtBoolTerm::Slt(e(x), e(y)),
-                N::Sle(x, y) => ExtBoolTerm::Sle(e(x), e(y)),
-                N::Sgt(x, y) => ExtBoolTerm::Sgt(e(x), e(y)),
-                N::Sge(x, y) => ExtBoolTerm::Sge(e(x), e(y)),
-                N::Not(x) => ExtBoolTerm::Not(b(x)),
-                N::BoolAnd(x, y) => ExtBoolTerm::And(b(x), b(y)),
-                N::BoolOr(x, y) => ExtBoolTerm::Or(b(x), b(y)),
-                _ => unreachable!("a bitvector node under a boolean"),
-            },
-            _ => unreachable!("a sliver construct under a boolean"),
-        }
-    }
 }
 
 /// The value of the constant whose bits are `bits[s..s + w]`.
@@ -1715,6 +1629,9 @@ pub(crate) struct SharedInput {
     /// Set by a later [`crate::Solver::assert`] of an ill-sorted tree:
     /// the query is refused (`Unknown`) and `validate` reports this.
     pub(crate) refused: Option<EvalError>,
+    /// How many later asserts were refused (counted by
+    /// `Solver::num_assertions`, so a refused query is never empty).
+    pub(crate) refused_asserts: usize,
 }
 
 impl SharedInput {
@@ -1744,6 +1661,7 @@ impl SharedInput {
             roots,
             prepared,
             refused: None,
+            refused_asserts: 0,
         })
     }
 
@@ -1760,7 +1678,11 @@ impl SharedInput {
                 self.prepared = p;
                 Ok(())
             }
-            Err(DagHalt::Refused(e)) => Err(e),
+            Err(DagHalt::Refused(e)) => {
+                // Not a root of the prepared query: counted as refused.
+                self.roots.pop();
+                Err(e)
+            }
             Err(DagHalt::Expired) => unreachable!("an unbounded clock never expires"),
         }
     }

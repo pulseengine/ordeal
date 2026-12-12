@@ -51,9 +51,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   re-check. **The trusted base gains one piece:** for DAG input, the
   node-for-node copy of the arena into the kernel's node lists
   (`crates/ordeal/src/shared.rs`) takes the place of the mirror copy of
-  trees. It is tested against the tree expansion through the mirror on
-  270 seeded random DAGs per run (5 400 in a 20× sweep), all verdicts
-  equal. No kernel or Lean file changed.
+  trees. Its oracle is independent of the DAG builder: 150 core and 150
+  sliver seeded random recipes per run are each built twice, through
+  `TermDag` and directly as `term.rs` / `sliver.rs` trees, and must get
+  the same verdict with the DAG model satisfying the tree. Two planted
+  builder mutants (binary operands swapped; `select` skipping the top
+  store) fail it. A refused `Solver::assert` on a DAG solver makes every
+  check `Unknown`, and a cloned `TermDag` is a new arena whose handles the
+  original refuses. No kernel or Lean file changed.
 
 ### Changed
 

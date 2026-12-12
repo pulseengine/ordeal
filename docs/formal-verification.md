@@ -869,8 +869,8 @@ and rustc are assumed.
   the 1:1 copy of the trees into the kernel's mirror type (`mirror.rs`,
   constructor for constructor, bijection-tested), for a shared-term DAG
   (#374, TR-103) the node-for-node copy into the kernel's node lists
-  (`shared.rs`, tested against the DAG's tree expansion through the
-  mirror), and the front ends.
+  (`shared.rs`, tested against trees built independently of the DAG
+  builder from the same random recipes), and the front ends.
   `dag::strash_hints` is untrusted by design: it only reproduces the
   sharing decisions of the old `Aig::and` strash, and `compact_sound`
   holds for any hints. Since v0.38.0 (TR-096, #314) the production hints

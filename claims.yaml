@@ -126,9 +126,9 @@ claims:
         glob: crates/ordeal/src/shared.rs
         min: 1
       - kind: count-min
-        pattern: 'fn a_dag_and_its_tree_expansion_get_the_same_verdict'
+        pattern: 'fn a_(core|sliver)_dag_and_its_independent_tree_get_the_same_verdict'
         glob: crates/ordeal/src/shared_tests.rs
-        min: 1
+        min: 2
       # The echo exception (TR-098): the command exists, its comparison is
       # the one-direction script, and the spec the printer is proven against.
       - kind: file-exists
