@@ -3818,3 +3818,29 @@ artifacts:
         target: VER-103
       - type: part-of-execution
         target: VE-087
+
+  - id: VE-085
+    type: verification-execution
+    title: "Shared-term (DAG) input run (VER-104): sizes and times by n, tree-vs-DAG table, equivalence sweep, deadline, refusals"
+    status: implemented
+    fields:
+      environment: macOS arm64, rustc 1.100.0, debug build for the test gate, release build for the tree-vs-DAG table, nice -n 19, CARGO_BUILD_JOBS=2
+      executor: local
+      timestamp: 2026-12-12 00:23:15+00:00
+      version: 666dc9b + feat/374-shared-term-input
+    links:
+      - type: traces-to
+        target: TR-103
+
+  - id: VV-163
+    type: verification-verdict
+    title: "VER-104 pass: a DAG whose tree is exponential is decided in size and time linear in the DAG, with its tree expansion's verdict"
+    status: implemented
+    fields:
+      evidence: "cargo test -p ordeal --locked --no-fail-fast: 318 lib tests passed (6 ignored), every integration test passed; shared_tests 9 passed, 1 ignored (the measurement). Debug sizes: core x_(i+1) = x_i*x_i + x_i, n = 16..256: DAG 36..516 nodes (2n + 4), CNF 7 970..121 730 clauses, from_dag + lowering 2.3..36 ms, certified check 5.7..89 ms, tree 8.6e7..>2^127 nodes. Sliver read-back store chain, n = 8..128: DAG 39..519 nodes (4n + 7), side table 72..16 512 (n(n+1)), core term 22..262 nodes, CNF 803..10 835 clauses, lowering 0.35..4.6 ms, certified check 8..750 ms (at n = 128 about 500 ms SAT search, 250 ms trusted re-check). Release, tree input vs DAG input, certified Unsat: core n = 12 3.29 s vs 0.61 ms, n = 128 infeasible vs 5.9 ms; sliver n = 14 19.3 ms vs 3.3 ms, n = 256 infeasible vs 116 ms. Equivalence: 150 core + 120 sliver seeded random DAGs per run all match their tree expansion; a 20x sweep (3 000 + 2 400) matched too (run before pure_call was added to the sliver generator; the gate run includes it). Deadline a quarter of the lowering: Unknown within the #375 slack, clock read. Negative controls: Tamper::MapEntry and Tamper::ExtMap on DAG queries give Unknown; foreign, ill-sorted, two-width, bad-array-sort and inconsistent-call handles refused. clippy (3 feature sets), wasm32-wasip2 build, citation gate, claim-check 68/68 exit 0."
+      verdict: pass
+    links:
+      - type: result-of
+        target: VER-104
+      - type: part-of-execution
+        target: VE-085

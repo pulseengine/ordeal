@@ -450,7 +450,9 @@ pieces of Rust outside the trusted crate are trusted without proof. What
 stays trusted, on every path, unless the consumer checks the echo (next
 sentence): the SMT-LIB / Verus front ends, the 1:1 copy of the trees
 into the kernel's mirror type (`crates/ordeal/src/mirror.rs`, one
-`match` arm per constructor), and the toolchain — Lean's kernel with its
+`match` arm per constructor;
+for a shared-term DAG, the node-for-node copy in
+`crates/ordeal/src/shared.rs`), and the toolchain — Lean's kernel with its
 three standard axioms, the pinned Charon/Aeneas translation of the Rust
 source, and rustc. A consumer who checks an `unsat` bundle's certified
 echo against their own script (`ordeal echo-check`, `ordeal-cert/v5`)

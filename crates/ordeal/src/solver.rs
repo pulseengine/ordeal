@@ -180,6 +180,50 @@ fn bv_op(term: &BvTerm) -> Option<OpKind> {
     })
 }
 
+/// The operation of a term-DAG node, for the op-enablement gate over a
+/// shared-term query (#374); `None` for a variable or a constant.
+fn dag_node_op(n: &k::DagNode) -> Option<OpKind> {
+    use k::DagNode as N;
+    Some(match n {
+        N::Var(_) | N::Const(_, _) => return None,
+        N::Add(..) => OpKind::Add,
+        N::Sub(..) => OpKind::Sub,
+        N::Mul(..) => OpKind::Mul,
+        N::Udiv(..) => OpKind::Udiv,
+        N::Urem(..) => OpKind::Urem,
+        N::And(..) => OpKind::And,
+        N::Or(..) => OpKind::Or,
+        N::Xor(..) => OpKind::Xor,
+        N::Shl(..) => OpKind::Shl,
+        N::Lshr(..) => OpKind::Lshr,
+        N::Ashr(..) => OpKind::Ashr,
+        N::Rotr(..) => OpKind::Rotr,
+        N::Extract(..) => OpKind::Extract,
+        N::Concat(..) => OpKind::Concat,
+        N::ZeroExt(..) => OpKind::ZeroExt,
+        N::SignExt(..) => OpKind::SignExt,
+        N::Ite(..) => OpKind::Ite,
+        N::Eq(..) => OpKind::Eq,
+        N::Ne(..) => OpKind::Ne,
+        N::Ult(..) => OpKind::Ult,
+        N::Ule(..) => OpKind::Ule,
+        N::Ugt(..) => OpKind::Ugt,
+        N::Uge(..) => OpKind::Uge,
+        N::Slt(..) => OpKind::Slt,
+        N::Sle(..) => OpKind::Sle,
+        N::Sgt(..) => OpKind::Sgt,
+        N::Sge(..) => OpKind::Sge,
+        N::Not(..) => OpKind::BoolNot,
+        N::BoolAnd(..) => OpKind::BoolAnd,
+        N::BoolOr(..) => OpKind::BoolOr,
+        N::BvNot(..) => OpKind::Not,
+        N::Neg(..) => OpKind::Neg,
+        N::Rotl(..) => OpKind::Rotl,
+        N::Sdiv(..) => OpKind::Sdiv,
+        N::Srem(..) => OpKind::Srem,
+    })
+}
+
 fn bv_uses_disabled(term: &BvTerm) -> bool {
     if bv_op(term).is_some_and(|op| DISABLED_OPS.contains(&op)) {
         return true;
@@ -289,6 +333,13 @@ pub struct Solver {
     /// [`Solver::assert`] is appended here too (as a closed extended
     /// term) and the lowering is redone, so the two never drift.
     ext: Option<Vec<crate::sliver::ExtBoolTerm>>,
+    /// The SHARED-TERM query this solver was built from
+    /// ([`Solver::from_dag`], issue #374), when it was: the arena the
+    /// roots reach, and its preparation (the closed query the pipeline
+    /// lowers and the gate's term is, and for arrays or calls the `ext`
+    /// block the trusted sliver check reads). `assertions` and `ext` stay
+    /// empty: no pass ever sees the DAG as trees.
+    shared: Option<Box<crate::shared::SharedInput>>,
 }
 
 impl Solver {
@@ -297,12 +348,15 @@ impl Solver {
         Self {
             assertions: Vec::new(),
             ext: None,
+            shared: None,
         }
     }
 
     /// The assertions added so far, in order (read-only). Lets an
     /// independent oracle, such as the fuzz target's brute-force evaluator
     /// check (#187), judge a verdict against the query rather than the CNF.
+    /// Empty for a solver built by [`Solver::from_dag`]: its query is the
+    /// DAG, never expanded into trees.
     pub fn assertions(&self) -> &[BoolTerm] {
         &self.assertions
     }
@@ -310,8 +364,27 @@ impl Solver {
     /// Add a boolean assertion to the conjunction to be checked. On a
     /// solver built by [`Solver::from_sliver`] the assertion joins the
     /// extended query (as a closed extended term) and the lowering is
-    /// redone, so the sliver gate still sees the whole query.
+    /// redone, so the sliver gate still sees the whole query. On a solver
+    /// built by [`Solver::from_dag`] it is imported into the DAG as one
+    /// more root and the DAG query is prepared again.
     pub fn assert(&mut self, term: BoolTerm) {
+        if let Some(shared) = &mut self.shared {
+            let sorted = validate_bool(&term);
+            let imported = shared.assert_tree(&term).map_err(|e| match e {
+                crate::shared::DagError::Sort { error, .. } => error,
+                crate::shared::DagError::NameWidth { first, second, .. } => {
+                    EvalError::WidthMismatch {
+                        left: first,
+                        right: second,
+                    }
+                }
+                _ => EvalError::UnsupportedWidth(0),
+            });
+            if let Err(e) = sorted.and(imported) {
+                shared.refused.get_or_insert(e);
+            }
+            return;
+        }
         if let Some(ext) = &mut self.ext {
             ext.push(crate::sliver::ext_of_core(&term));
             // A closed term never leaves the sliver; the lowering of the
@@ -330,11 +403,19 @@ impl Solver {
     /// [`Solver::check_sliver_with_term`] returns the extended certificate.
     pub fn is_sliver(&self) -> bool {
         self.ext.is_some()
+            || self
+                .shared
+                .as_ref()
+                .is_some_and(|s| s.prepared.sliver.is_some())
     }
 
-    /// Number of assertions accumulated so far.
+    /// Number of assertions accumulated so far (for a solver built by
+    /// [`Solver::from_dag`], the asserted roots).
     pub fn num_assertions(&self) -> usize {
-        self.assertions.len()
+        match &self.shared {
+            Some(s) => s.roots.len(),
+            None => self.assertions.len(),
+        }
     }
 
     /// Prove two **extended** (sliver) terms equivalent — the sliver twin of
@@ -380,6 +461,7 @@ impl Solver {
         Ok(Solver {
             assertions: lowered,
             ext: Some(assertions.to_vec()),
+            shared: None,
         })
     }
 
@@ -396,6 +478,7 @@ impl Solver {
         Ok(Solver {
             assertions: lowered,
             ext: Some(assertions.to_vec()),
+            shared: None,
         })
     }
 
@@ -484,6 +567,111 @@ impl Solver {
         }
     }
 
+    /// Build a solver over a **shared-term (DAG) query** (issue #374): the
+    /// conjunction of `roots`, nodes of `dag` (a [`crate::shared::TermDag`]
+    /// arena — see its module for the guarantees: no cycles, no mutation,
+    /// no foreign handles, sorts checked at construction).
+    ///
+    /// A subterm the arena holds once stays one node through every pass —
+    /// the trusted copy into the kernel's node list, sliver elimination,
+    /// canonicalization, the DAG builder, the proven lowering and the
+    /// trusted gate — so the cost follows the DAG, not its tree expansion
+    /// (which may be exponentially larger). The verdicts are those of the
+    /// tree expansion, under the same gate: `Unsat` only with a
+    /// certificate the trusted crate checked against the query, `Sat` only
+    /// with a model it confirmed. A DAG with arrays or calls goes through
+    /// the sliver and its trusted `check_sliver_lowering`, and
+    /// [`Solver::is_sliver`] is then true.
+    ///
+    /// Every entry point applies to the returned solver unchanged.
+    /// [`Solver::assertions`] is empty for it; a later [`Solver::assert`]
+    /// imports its tree into the DAG. `Err` for a root of another arena,
+    /// or of a node whose construction failed ([`crate::shared::TermDag::error`]
+    /// says why). The extraction and the sliver elimination run here,
+    /// before and outside any bound you apply later;
+    /// [`Solver::check_dag_with_deadline`] bounds them too.
+    pub fn from_dag(
+        dag: &crate::shared::TermDag,
+        roots: &[crate::shared::BoolId],
+    ) -> Result<Solver, crate::shared::DagError> {
+        match Self::from_dag_until(dag, roots, &mut Clock::unbounded()) {
+            Ok(s) => Ok(s),
+            Err(crate::shared::DagHalt::Refused(e)) => Err(e),
+            Err(crate::shared::DagHalt::Expired) => {
+                unreachable!("an unbounded clock never expires")
+            }
+        }
+    }
+
+    /// [`Solver::from_dag`] on the clock of a bounded call: extraction,
+    /// the trusted copy and the sliver elimination charge `clock` per DAG
+    /// node (and per store level a `select` lists, and per congruence
+    /// pair), and stop once the deadline passes.
+    fn from_dag_until(
+        dag: &crate::shared::TermDag,
+        roots: &[crate::shared::BoolId],
+        clock: &mut Clock,
+    ) -> Result<Solver, crate::shared::DagHalt> {
+        let shared = crate::shared::SharedInput::new(dag, roots, clock)?;
+        Ok(Solver {
+            assertions: Vec::new(),
+            ext: None,
+            shared: Some(Box::new(shared)),
+        })
+    }
+
+    /// One-shot decision of a shared-term query: [`Solver::from_dag`] then
+    /// the unbounded [`Solver::check`]. A refused query (a foreign or
+    /// failed root) is [`CheckResult::Unknown`]; use [`Solver::from_dag`]
+    /// to see the refusal.
+    pub fn check_dag(dag: &crate::shared::TermDag, roots: &[crate::shared::BoolId]) -> CheckResult {
+        match Self::from_dag(dag, roots) {
+            Ok(solver) => solver.check(),
+            Err(_) => CheckResult::Unknown,
+        }
+    }
+
+    /// [`Solver::check_dag`] under a **wall-clock deadline**: the clock
+    /// starts when the call does and bounds the whole call (#375) —
+    /// extraction, the copy and the sliver elimination (per DAG node), then
+    /// everything [`Solver::check_with_deadline`] bounds. Once
+    /// `timeout_ms` passes the result is [`CheckResult::Unknown`], never a
+    /// wrong or unchecked verdict; the overrun is the slack documented on
+    /// [`Solver::check_with_deadline`].
+    pub fn check_dag_with_deadline(
+        dag: &crate::shared::TermDag,
+        roots: &[crate::shared::BoolId],
+        timeout_ms: u64,
+    ) -> CheckResult {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
+        let mut clock = Clock::until(deadline);
+        match Self::from_dag_until(dag, roots, &mut clock) {
+            Ok(solver) => {
+                Self::verdict(solver.solve_core_on(Bound::Deadline(deadline), &mut clock))
+            }
+            Err(_) => CheckResult::Unknown,
+        }
+    }
+
+    /// [`Solver::check_dag`] under a **conflict budget**: exhaustion is
+    /// [`CheckResult::Unknown`], as for [`Solver::check_with_limit`].
+    pub fn check_dag_with_limit(
+        dag: &crate::shared::TermDag,
+        roots: &[crate::shared::BoolId],
+        max_conflicts: u64,
+    ) -> CheckResult {
+        match Self::from_dag(dag, roots) {
+            Ok(solver) => solver.check_with_limit(max_conflicts),
+            Err(_) => CheckResult::Unknown,
+        }
+    }
+
+    /// The sizes of a shared-term query, pass by pass (#374 tests).
+    #[cfg(test)]
+    pub(crate) fn shared_sizes(&self) -> Option<crate::shared::Sizes> {
+        self.shared.as_ref().map(|s| s.prepared.sizes())
+    }
+
     /// Check that every assertion is well-sorted, reporting the first
     /// violation with a distinct error (TR-010). `check` treats ill-sorted
     /// input as `Unknown`; this gives callers the actionable diagnosis.
@@ -495,6 +683,14 @@ impl Solver {
     /// previously reached a blaster width assert and panicked instead of
     /// returning the contractual `Unknown`.
     pub fn validate(&self) -> Result<(), EvalError> {
+        if let Some(shared) = &self.shared {
+            // A DAG is sort-checked node by node as it is built
+            // (`shared::TermDag`); only a later ill-sorted `assert` is left.
+            return match &shared.refused {
+                Some(e) => Err(e.clone()),
+                None => Ok(()),
+            };
+        }
         for a in &self.assertions {
             validate_bool(a)?;
         }
@@ -761,7 +957,7 @@ impl Solver {
     fn solve_core_on(&self, bound: Bound, clock: &mut Clock) -> Outcome {
         use crate::query::{QueryInputs, QuerySatCertificate, QueryTerm, TermSatCertificate};
         use crate::witness::SatCertificate;
-        if self.assertions.is_empty() {
+        if self.num_assertions() == 0 {
             // An empty conjunction is trivially satisfiable by the empty
             // model: the empty witness re-checks vacuously (no clauses, no
             // bindings), and so do the empty query and the empty term (no
@@ -878,8 +1074,15 @@ impl Solver {
         if clock.charge(size).is_err() {
             return Outcome::Unknown;
         }
-        let (term, sliver) = match &self.ext {
-            Some(ext) => {
+        let (term, sliver) = match (&self.shared, &self.ext) {
+            // A shared-term query (#374): the term is the trusted copy of
+            // the DAG (or of its sliver elimination), node for node; the
+            // `ext` block was built with it.
+            (Some(shared), _) => (
+                shared.prepared.core.term(&query, vars),
+                shared.prepared.sliver.clone(),
+            ),
+            (None, Some(ext)) => {
                 // Re-run on the call's clock (#375): expiry is Unknown.
                 let Ok(trace) = crate::sliver::lower_ext_until(ext, clock) else {
                     return Outcome::Unknown;
@@ -889,7 +1092,7 @@ impl Solver {
                 };
                 (term, Some(block))
             }
-            None => {
+            (None, None) => {
                 let Ok(term) = QueryTerm::flatten(&self.assertions, &query, vars) else {
                     return Outcome::Unknown;
                 };
@@ -1016,8 +1219,15 @@ impl Solver {
         if clock.charge(size).is_err() {
             return Outcome::Unknown;
         }
-        let (term, sliver) = match &self.ext {
-            Some(ext) => {
+        let (term, sliver) = match (&self.shared, &self.ext) {
+            // A shared-term query (#374): the term is the trusted copy of
+            // the DAG (or of its sliver elimination), node for node; the
+            // `ext` block was built with it.
+            (Some(shared), _) => (
+                shared.prepared.core.term(&query, vars),
+                shared.prepared.sliver.clone(),
+            ),
+            (None, Some(ext)) => {
                 // Re-run on the call's clock (#375): expiry is Unknown.
                 let Ok(trace) = crate::sliver::lower_ext_until(ext, clock) else {
                     return Outcome::Unknown;
@@ -1027,7 +1237,7 @@ impl Solver {
                 };
                 (term, Some(block))
             }
-            None => {
+            (None, None) => {
                 let Ok(term) = QueryTerm::flatten(&self.assertions, &query, vars) else {
                     return Outcome::Unknown;
                 };
@@ -1145,6 +1355,24 @@ impl Solver {
         derived: DerivedOps,
         clock: &mut Clock,
     ) -> Result<(Blaster, CnfFormula), Stop> {
+        if let Some(shared) = &self.shared {
+            // A shared-term query (#374): the prepared closed query, built
+            // node by node (one clock tick per node), never as trees.
+            if shared.refused.is_some()
+                || shared
+                    .prepared
+                    .core
+                    .nodes()
+                    .iter()
+                    .any(|n| dag_node_op(n).is_some_and(|op| DISABLED_OPS.contains(&op)))
+            {
+                return Err(Stop::Refused);
+            }
+            return match crate::shared::build_dag(&shared.prepared.core, options.strash, clock)? {
+                Some(dag) => Self::lower_dag(dag, options, clock),
+                None => Err(Stop::Refused),
+            };
+        }
         if self.assertions.iter().any(bool_uses_disabled) {
             return Err(Stop::Refused);
         }
@@ -1176,7 +1404,17 @@ impl Solver {
                 return Err(Stop::Refused);
             }
         }
-        let dag = builder.finish();
+        Self::lower_dag(builder.finish(), options, clock)
+    }
+
+    /// The back half of [`Solver::lower_until`], shared by tree and DAG
+    /// input: the proven `encode`, the hint pass and `compact`, and
+    /// `tseitin`, over the term DAG the front half built.
+    fn lower_dag(
+        dag: crate::dag::Dag,
+        options: AigOptions,
+        clock: &mut Clock,
+    ) -> Result<(Blaster, CnfFormula), Stop> {
         clock.charge(dag.nodes.len() as u64)?;
         let mut raw = k::aig_new();
         let (words, outs) = k::encode(&mut raw, &dag.nodes, &dag.bits, &dag.roots);
@@ -1253,10 +1491,14 @@ impl Solver {
             }
             env.insert(name.clone(), value);
         }
-        let ok = self
-            .assertions
-            .iter()
-            .all(|a| eval::eval_bool(a, &env) == Ok(true));
+        let ok = match &self.shared {
+            // Node by node over the DAG, never its tree expansion (#374).
+            Some(shared) => shared.prepared.core.holds(&env),
+            None => self
+                .assertions
+                .iter()
+                .all(|a| eval::eval_bool(a, &env) == Ok(true)),
+        };
         if ok {
             Some(env)
         } else {
@@ -1416,7 +1658,7 @@ impl Solver {
     #[cfg(all(feature = "cadical", not(target_family = "wasm")))]
     fn solve_core_cadical(&self) -> Outcome {
         use crate::sat_cadical::{self, CadicalVerdict};
-        if self.assertions.is_empty() {
+        if self.num_assertions() == 0 {
             return self.solve_core(Bound::None);
         }
         let Some((mut blaster, cnf)) = self.lower() else {
@@ -2762,6 +3004,12 @@ mod tests {
         assert_send_sync::<Certificate>();
         assert_send_sync::<Model>();
         assert_send_sync::<CertificateError>();
+        // The shared-term input (#374): an arena and plain-data handles.
+        assert_send_sync::<crate::shared::TermDag>();
+        assert_send_sync::<crate::shared::BvId>();
+        assert_send_sync::<crate::shared::BoolId>();
+        assert_send_sync::<crate::shared::ArrayId>();
+        assert_send_sync::<crate::shared::DagError>();
     }
 
     #[test]

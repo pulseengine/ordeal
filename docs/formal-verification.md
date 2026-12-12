@@ -755,7 +755,9 @@ is the single source every other document carries verbatim (`README.md`,
 one). What stays trusted, on every path, unless the consumer checks the
 echo (next sentence): the SMT-LIB / Verus front ends, the 1:1 copy of
 the trees into the kernel's mirror type (`crates/ordeal/src/mirror.rs`,
-one `match` arm per constructor), and the toolchain — Lean's kernel with
+one `match` arm per constructor;
+for a shared-term DAG, the node-for-node copy in
+`crates/ordeal/src/shared.rs`), and the toolchain — Lean's kernel with
 its three standard axioms, the pinned Charon/Aeneas translation of the
 Rust source, and rustc. A consumer who checks an `unsat` bundle's
 certified echo against their own script (`ordeal echo-check`,
@@ -865,7 +867,10 @@ and rustc are assumed.
   the term / `ext` block and the variable, array and function names
   (`flatten_tree`, `check_tree_model`, the section above). What stays:
   the 1:1 copy of the trees into the kernel's mirror type (`mirror.rs`,
-  constructor for constructor, bijection-tested) and the front ends.
+  constructor for constructor, bijection-tested), for a shared-term DAG
+  (#374, TR-103) the node-for-node copy into the kernel's node lists
+  (`shared.rs`, tested against the DAG's tree expansion through the
+  mirror), and the front ends.
   `dag::strash_hints` is untrusted by design: it only reproduces the
   sharing decisions of the old `Aig::and` strash, and `compact_sound`
   holds for any hints. Since v0.38.0 (TR-096, #314) the production hints

@@ -21,7 +21,10 @@ artifacts:
       interface:
         - kind: file
           path: crates/ordeal/src/solver.rs
-          symbols: ["pub fn check_with_deadline(", "pub fn check_sliver_with_deadline("]
+          symbols: ["pub fn check_with_deadline(", "pub fn check_sliver_with_deadline(", "pub fn from_dag(", "pub fn check_dag(", "pub fn check_dag_with_deadline("]
+        - kind: file
+          path: crates/ordeal/src/shared.rs
+          symbols: ["pub struct TermDag", "pub struct BvId", "pub struct BoolId", "pub struct ArrayId", "pub enum DagError"]
       decisions:
         - summary: "ordeal decides, Z3 only cross-checks in CI; undecided obligations revert"
           decided_by: "owner"

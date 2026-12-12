@@ -7,6 +7,54 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Shared-term (DAG) input for the core and the sliver (#374, TR-103,
+  VER-104).** `BvTerm`, `BoolTerm` and `ArrayTerm` hold children by `Box`,
+  so a subterm used twice is copied twice. A query whose levels reuse the
+  level below is exponential in its depth, like loom's store chains whose
+  stored values are loads from the memory below. New, additive:
+  `ordeal::TermDag`, an append-only arena whose constructors take and
+  return typed handles (`BvId`, `BoolId`, `ArrayId`). It offers the closed
+  op set plus `array` / `store` / `select` / `pure_call` and adds no
+  operation. Handles point only backwards, so there are no cycles and no
+  mutation. A handle of another arena, or of a node whose construction
+  failed a sort check, is refused (`DagError`). Entry points:
+  `Solver::from_dag`, `check_dag`, `check_dag_with_deadline` and
+  `check_dag_with_limit`. A DAG means exactly its tree expansion and is
+  decided under the same gate. Every pass is memoized by node and linear
+  in the DAG: extraction, the copy into the kernel's node lists, sliver
+  elimination, canonicalization, bit-blasting and the term map the gate
+  re-checks. The whole-call deadline (#375) is charged per DAG node.
+  Measured (release, macOS arm64, certified `Unsat` including the
+  trusted re-check, tree column = the same query as Box trees):
+
+  | query | n | DAG nodes | tree nodes | tree input | DAG input |
+  |---|---|---|---|---|---|
+  | core `x_(i+1) = x_i*x_i + x_i`, 8-bit | 8 | 20 | 13 124 | 23.3 ms | 0.44 ms |
+  | | 12 | 28 | 1 062 884 | 3.29 s | 0.61 ms |
+  | | 64 | 132 | 6.9e30 | infeasible | 2.97 ms |
+  | | 128 | 260 | > 2^127 | infeasible | 5.91 ms |
+  | sliver read-back store chain | 8 | 39 | 1 794 | 1.37 ms | 1.02 ms |
+  | | 14 | 63 | 114 690 | 19.3 ms | 3.33 ms |
+  | | 64 | 263 | 1.3e20 | infeasible | 34.8 ms |
+  | | 256 | 1 031 | > 2^127 | infeasible | 116 ms |
+
+  In the debug test, the core lowering grows 2.3 ms → 36 ms and its CNF
+  7 970 → 121 730 clauses for n = 16 → 256, exactly in proportion. The
+  sliver lowering grows 0.35 ms → 4.6 ms for n = 8 → 128, with the core
+  term at 22 → 262 nodes. Two costs are the sliver's own and do not
+  shrink with sharing. The kernel's extended format lists each `select`'s
+  store chain, n(n + 1) = 16 512 side entries at n = 128. Congruence
+  relates every pair of reads of one array. The whole sliver call at
+  n = 128 (debug, 750 ms) is two thirds SAT search and one third trusted
+  re-check. **The trusted base gains one piece:** for DAG input, the
+  node-for-node copy of the arena into the kernel's node lists
+  (`crates/ordeal/src/shared.rs`) takes the place of the mirror copy of
+  trees. It is tested against the tree expansion through the mirror on
+  270 seeded random DAGs per run (5 400 in a 20× sweep), all verdicts
+  equal. No kernel or Lean file changed.
+
 ### Changed
 
 - **A deadline bounds the whole call, not only the search (#375, TR-102,

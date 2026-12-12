@@ -27,7 +27,9 @@ blueprint = Lean 4 `bv_decide`, OOPSLA 2025):
 What stays trusted, on every path, unless the consumer checks the echo
 (next sentence): the SMT-LIB / Verus front ends, the 1:1 copy of the
 trees into the kernel's mirror type (`crates/ordeal/src/mirror.rs`, one
-`match` arm per constructor), and the toolchain — Lean's kernel with its
+`match` arm per constructor;
+for a shared-term DAG, the node-for-node copy in
+`crates/ordeal/src/shared.rs`), and the toolchain — Lean's kernel with its
 three standard axioms, the pinned Charon/Aeneas translation of the Rust
 source, and rustc. A consumer who checks an `unsat` bundle's certified
 echo against their own script (`ordeal echo-check`, `ordeal-cert/v5`)
@@ -92,6 +94,7 @@ cargo run --release --manifest-path tools/claim-check/Cargo.toml -- claims.yaml
 | `crates/ordeal-cert/` | The certificate types, their `recheck()`s and (feature `json`) the `ordeal-cert/v1..v5` bundle codec — no solver dependency; re-exported by `ordeal` at the old paths (TR-075). |
 | `crates/ordeal-recheck/` | The standalone `ordeal-recheck` bundle re-checker (native + wasm32-wasip2); its closure is gated solver-free by `scripts/recheck_closure.sh`. |
 | `crates/ordeal/src/mirror.rs` | The trusted 1:1 copy of the caller's trees into the kernel's tree type. |
+| `crates/ordeal/src/shared.rs` | Shared-term (DAG) input: `TermDag`, and the trusted node-for-node copy of a DAG into the kernel's node lists. |
 | `crates/ordeal/src/term.rs` | The closed QF_BV fragment (loom #246 op set). |
 | `crates/ordeal/src/solver.rs` | One-shot `check-sat`; result / certificate / model types. |
 | `crates/ordeal/src/oracle.rs` | Z3 differential oracle (behind `oracle` feature). |
