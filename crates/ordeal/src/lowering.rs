@@ -33,9 +33,11 @@
 //! records the exact cases and the digests. Switching the default path to
 //! the nodes is the maintainer's call, one line in `Solver::lower`.
 //!
-//! `bvurem` is a NATIVE op since v0.10.0 ([`BvTerm::Urem`]) because the
-//! remainder falls straight out of the restoring-division circuit; [`bvurem`]
-//! remains a thin constructor.
+//! `bvurem` is a NATIVE op since v0.10.0 ([`BvTerm::Urem`]); [`bvurem`]
+//! remains a thin constructor. Its blast rule is MULTIPLICATIVE since #101,
+//! `a - (a udiv b) * b` (`blast_urem` in ordeal-lrat's `blast_kernel.rs`), the
+//! shape consumer VCs strash against. #379 measures the cost: proving
+//! `zext(a) urem c == zext(a urem c)` for a constant `c` needs ~50k conflicts.
 //!
 //! # Trust
 //!
@@ -59,7 +61,7 @@
 //! - `bvneg x   = 0 - x`
 //! - `bvrotl a b = rotr(a, 0 - b)` at a power-of-two width, else
 //!   `rotr(a, (w - b mod w) mod w)` — exact at every width (see [`rewrite_rotl`]).
-//! - `bvurem a b` — the native [`BvTerm::Urem`] (multiplier-free; see above).
+//! - `bvurem a b` — the native [`BvTerm::Urem`], blasted multiplicatively (see above).
 //! - `bvsdiv a b` — the SMT-LIB sign-mask construction over `bvudiv`.
 //! - `bvsrem a b = a - (a sdiv b) * b` — MULTIPLICATIVE on purpose (#97).
 //!
@@ -121,11 +123,10 @@ pub fn bvrotl(a: BvTerm, b: BvTerm, width: u32) -> BvTerm {
 
 /// Unsigned remainder (`bvurem`) — the native fragment op.
 ///
-/// This was previously derived as `a - (a udiv b) * b`, which is exact but
-/// costs a **multiplier**. `bvurem` is now native ([`BvTerm::Urem`]) because the
-/// restoring-division circuit already produces the remainder, so blasting it
-/// directly is multiplier-free. The SMT-LIB `b = 0` case (result `a`) is handled
-/// by the blast rule and the evaluator.
+/// `bvurem` is a native op ([`BvTerm::Urem`]). Its trusted blast rule is
+/// `a - (a udiv b) * b` (#101), which costs a multiplier: the shape consumer
+/// VCs strash against. The SMT-LIB `b = 0` case (result `a`) holds by that
+/// rule (all-ones * 0 = 0) and in the evaluator.
 ///
 /// Kept as a helper so the SMT-LIB front-end and existing callers keep working.
 pub fn bvurem(a: BvTerm, b: BvTerm, width: u32) -> BvTerm {
@@ -473,8 +474,9 @@ mod tests {
     #[test]
     fn div_rem_derivation_shapes_are_deliberate() {
         // The shape of each derivation is a DESIGN DECISION, revised by #97:
-        //   - bvurem / bvsdiv: multiplier-free (native Urem; sign-corrected
-        //     Udiv) — the v0.10.0 gate-count win stands where it is free.
+        //   - bvurem / bvsdiv: no `Mul` in the REWRITE (native Urem;
+        //     sign-corrected Udiv). Urem's own blast rule is multiplicative
+        //     since #101 (`blast_urem`); this test pins the term shape only.
         //   - bvsrem: MULTIPLICATIVE on purpose (a - (a sdiv b) * b).
         //     Consumers' rem_s value models are multiplicative (synth's
         //     Sdiv+Mls, loom's WASM-spec form); the v0.10.0 urem-based form

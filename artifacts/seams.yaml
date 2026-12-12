@@ -27,7 +27,7 @@ artifacts:
           decided_by: "owner"
           date: "2026-12-11"
           ref: "loom#313"
-        - summary: "ordeal takes #375 (whole-call deadline) then #374 (DAG input) for v0.39.0; no Smod (loom emits Srem); whole-memory comparisons stay loom-side as a read at a fresh index"
+        - summary: "ordeal takes #375 (whole-call deadline) then #374 (DAG input) for v0.39.0; no Smod (loom emits Srem); memory arrays passed as arguments to loom's call/loop summary UFs stay loom-side: the native encoder gives each distinct memory term a fresh BV token (an over-approximation, so Unsat stays sound; loom correction 2026-12-12)"
           decided_by: "loom and ordeal sessions"
           date: "2026-12-11"
           ref: "ordeal#375"
