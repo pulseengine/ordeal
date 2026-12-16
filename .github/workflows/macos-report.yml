@@ -1,0 +1,92 @@
+name: macOS report
+
+# Opens or updates the macOS tracking issue after a "macOS" run that did not
+# succeed. It runs as its own workflow because GitHub fails the whole macOS
+# run when no hosted runner picks the job up ("The job was not acquired by
+# Runner of type hosted even after multiple attempts"), and then skips every
+# later job of that run, always() included: run 49657019993 lost its report
+# that way on 2026-12-15. workflow_dispatch replays the report for one run id.
+#
+# workflow_run runs with this repository's token whatever triggered the
+# macOS run, so this workflow checks out nothing, reads only run and job
+# metadata through the API, and reports only on runs of this repository
+# triggered by push, schedule or workflow_dispatch. macOS has no
+# pull_request trigger; the filter keeps it that way if one is added.
+
+on:
+  workflow_run:
+    workflows: [macOS]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "id of a macOS run to report on"
+        required: true
+
+permissions: {}
+
+jobs:
+  report:
+    name: Report macOS failure
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion != 'success' &&
+       contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event.workflow_run.event) &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+    steps:
+      - name: Open or update the tracking issue
+        run: |
+          set -euo pipefail
+          case "$RUN_ID" in ''|*[!0-9]*) echo "run id must be numeric: '$RUN_ID'"; exit 1 ;; esac
+          if [ -n "${DRY_RUN:-}" ] && [ -n "${RUN_FIXTURE:-}" ]; then run=$(cat "$RUN_FIXTURE")
+          else run=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID"); fi
+          # The same filter as the job's if:, so a replay cannot report a
+          # fork or pull_request run either.
+          event=$(jq -r .event <<<"$run")
+          head_repo=$(jq -r '.head_repository.full_name // ""' <<<"$run")
+          case "$event" in push|schedule|workflow_dispatch) ;; *)
+            echo "run $RUN_ID was triggered by '$event'; only push, schedule and workflow_dispatch runs are reported"; exit 0 ;; esac
+          if [ "$head_repo" != "$GH_REPO" ]; then
+            echo "run $RUN_ID is from '$head_repo', not $GH_REPO; not reported"; exit 0
+          fi
+          name=$(jq -r .name <<<"$run")
+          if [ "$name" != macOS ]; then echo "run $RUN_ID is '$name', not macOS"; exit 1; fi
+          attempt=$(jq -r .run_attempt <<<"$run")
+          sha=$(jq -r .head_sha <<<"$run")
+          url=$(jq -r .html_url <<<"$run")
+          job=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$attempt/jobs" \
+            --jq '[.jobs[] | select(.name == "macOS build + smoke")] | first // {}')
+          result=$(jq -r '.conclusion // "none"' <<<"$job")
+          steps=$(jq -r '.steps // [] | length' <<<"$job")
+          case "$result" in
+            success)
+              echo "macOS build + smoke succeeded in run $RUN_ID; nothing to report"; exit 0 ;;
+            cancelled)
+              if [ "$steps" -eq 0 ]; then
+                kind="runner no-show (cancelled with 0 steps)"
+              else
+                echo "cancelled after $steps steps (manual cancel); not reported"; exit 0
+              fi ;;
+            failure) kind="failed" ;;
+            *) kind="$result (run conclusion $(jq -r .conclusion <<<"$run"))" ;;
+          esac
+          title="macOS build + smoke: failing outside the merge gate"
+          body="macOS build + smoke: $kind. Event: $event, commit $sha, run $url"
+          echo "$body"
+          if [ -n "${DRY_RUN:-}" ]; then exit 0; fi
+          n=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
+            | jq -r --arg t "$title" '[.[] | select(.title == $t) | .number] | first // empty')
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --body "$body"
+            echo "commented on #$n"
+          else
+            gh issue create --title "$title" --body "$body"
+          fi

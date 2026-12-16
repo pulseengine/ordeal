@@ -3,8 +3,11 @@ name: macOS
 # Hosted macOS is not a merge gate (owner decision macos-off-gate,
 # 2026-12-10): Linux gates every merge, and this runs on push to main, nightly
 # and on demand. A failure, or a runner that never started the job (cancelled
-# with no steps), opens or updates one tracking issue. If macOS-only
-# regressions show up often there, the decision goes back to the owner.
+# with no steps), opens or updates one tracking issue; macos-report.yml does
+# that from outside this run, because GitHub fails the whole run on a runner
+# no-show and skips every later job in it, always() included (run
+# 49657019993). If macOS-only regressions show up often there, the decision
+# goes back to the owner.
 
 on:
   push:
@@ -47,45 +50,3 @@ jobs:
       - name: CLI baseline tests
         run: cargo test -p ordeal --test cli_baseline
 
-  # One open issue tracks macOS trouble: a red job, or a runner no-show
-  # (cancelled before any step ran). A manual cancel after steps ran is not
-  # reported.
-  report:
-    name: Report macOS failure
-    needs: macos
-    if: always() && (needs.macos.result == 'failure' || needs.macos.result == 'cancelled')
-    runs-on: ubuntu-24.04
-    permissions:
-      actions: read
-      issues: write
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-      RESULT: ${{ needs.macos.result }}
-      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      EVENT: ${{ github.event_name }}
-      SHA: ${{ github.sha }}
-    steps:
-      - name: Open or update the tracking issue
-        run: |
-          set -euo pipefail
-          steps=$(gh api "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" \
-            --jq '[.jobs[] | select(.name == "macOS build + smoke") | .steps | length] | first // 0')
-          if [ "$RESULT" = failure ]; then
-            kind="failed"
-          elif [ "$steps" -eq 0 ]; then
-            kind="runner no-show (cancelled with 0 steps)"
-          else
-            echo "cancelled after $steps steps (manual cancel); not reported"
-            exit 0
-          fi
-          title="macOS build + smoke: failing outside the merge gate"
-          body="macOS build + smoke: $kind. Event: $EVENT, commit $SHA, run $RUN_URL"
-          n=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
-            | jq -r --arg t "$title" '[.[] | select(.title == $t) | .number] | first // empty')
-          if [ -n "$n" ]; then
-            gh issue comment "$n" --body "$body"
-            echo "commented on #$n"
-          else
-            gh issue create --title "$title" --body "$body"
-          fi
