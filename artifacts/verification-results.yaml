@@ -3870,3 +3870,29 @@ artifacts:
         target: VER-104
       - type: part-of-execution
         target: VE-086
+
+  - id: VE-088
+    type: verification-execution
+    title: "seam-check --party pulseengine/ordeal after #378 (VER-103)"
+    status: implemented
+    fields:
+      environment: macOS arm64; pulseengine.eu b33c467; Rust tools/seam-check and seam-check.py from that commit, PyYAML 6.0.3
+      executor: local
+      timestamp: ""
+      version: ordeal main d588fe3
+    links:
+      - type: traces-to
+        target: SEAM-LOOM-ORDEAL-001
+
+  - id: VV-166
+    type: verification-verdict
+    title: "VER-103 pass after #378: the seam block with the DAG entry points passes seam-check --party pulseengine/ordeal"
+    status: implemented
+    fields:
+      evidence: "seam-check --party pulseengine/ordeal on ordeal main d588fe3: PASS loom-ordeal/ordeal-decides; Rust tools/seam-check exit 0, seam-check.py exit 0. The block names from_dag, check_dag, check_dag_with_deadline (solver.rs) and shared.rs (TermDag, BvId, BoolId, ArrayId, DagError). Negative control: the same block exited 1 against main aae8d3a, before #378, on the missing check_dag_with_deadline and the absent shared.rs."
+      verdict: pass
+    links:
+      - type: result-of
+        target: VER-103
+      - type: part-of-execution
+        target: VE-088
