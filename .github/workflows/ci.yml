@@ -37,6 +37,19 @@ jobs:
       - name: Check formatting (fuzz workspace)
         run: cargo fmt --all --check --manifest-path fuzz/Cargo.toml
 
+  # Plant control for the macOS reporter (#383): fork and pull_request run
+  # shapes must be skipped, and a mutant without the filter must report them.
+  # Offline: fixtures in place of the API, no token used.
+  macos-report-plant:
+    name: macOS report plant control
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Run the plant control
+        run: bash scripts/check_macos_report.sh
+
   clippy:
     name: Clippy
     runs-on: ubuntu-24.04

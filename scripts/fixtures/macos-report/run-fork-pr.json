@@ -1,0 +1,11 @@
+{
+  "name": "macOS",
+  "event": "pull_request",
+  "conclusion": "failure",
+  "run_attempt": 1,
+  "head_sha": "d588fe32daa6775161f5742a80fbe3bebbcde45e",
+  "html_url": "https://github.com/pulseengine/ordeal/actions/runs/49657019993",
+  "head_repository": {
+    "full_name": "someone/ordeal-fork"
+  }
+}

@@ -8,8 +8,9 @@ name: macOS report
 # that way on 2026-12-15. workflow_dispatch replays the report for one run id.
 #
 # workflow_run runs with this repository's token whatever triggered the
-# macOS run, so this workflow checks out nothing, reads only run and job
-# metadata through the API, and reports only on runs of this repository
+# macOS run, so this workflow checks out only the default branch (the
+# reporter, scripts/macos_report.sh), reads only run and job metadata
+# through the API, and reports only on runs of this repository
 # triggered by push, schedule or workflow_dispatch. macOS has no
 # pull_request trigger; the filter keeps it that way if one is added.
 
@@ -35,58 +36,18 @@ jobs:
        github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-24.04
     permissions:
-      actions: read
-      issues: write
+      actions: read      # the macOS run's job conclusion and step count
+      contents: read     # checkout of the default branch for the reporter script
+      issues: write      # the tracking issue
     env:
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
       RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
     steps:
+      # Default branch only: under workflow_run, checkout takes github.sha,
+      # the default branch head, never the triggering run's head.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
       - name: Open or update the tracking issue
-        run: |
-          set -euo pipefail
-          case "$RUN_ID" in ''|*[!0-9]*) echo "run id must be numeric: '$RUN_ID'"; exit 1 ;; esac
-          if [ -n "${DRY_RUN:-}" ] && [ -n "${RUN_FIXTURE:-}" ]; then run=$(cat "$RUN_FIXTURE")
-          else run=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID"); fi
-          # The same filter as the job's if:, so a replay cannot report a
-          # fork or pull_request run either.
-          event=$(jq -r .event <<<"$run")
-          head_repo=$(jq -r '.head_repository.full_name // ""' <<<"$run")
-          case "$event" in push|schedule|workflow_dispatch) ;; *)
-            echo "run $RUN_ID was triggered by '$event'; only push, schedule and workflow_dispatch runs are reported"; exit 0 ;; esac
-          if [ "$head_repo" != "$GH_REPO" ]; then
-            echo "run $RUN_ID is from '$head_repo', not $GH_REPO; not reported"; exit 0
-          fi
-          name=$(jq -r .name <<<"$run")
-          if [ "$name" != macOS ]; then echo "run $RUN_ID is '$name', not macOS"; exit 1; fi
-          attempt=$(jq -r .run_attempt <<<"$run")
-          sha=$(jq -r .head_sha <<<"$run")
-          url=$(jq -r .html_url <<<"$run")
-          job=$(gh api "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$attempt/jobs" \
-            --jq '[.jobs[] | select(.name == "macOS build + smoke")] | first // {}')
-          result=$(jq -r '.conclusion // "none"' <<<"$job")
-          steps=$(jq -r '.steps // [] | length' <<<"$job")
-          case "$result" in
-            success)
-              echo "macOS build + smoke succeeded in run $RUN_ID; nothing to report"; exit 0 ;;
-            cancelled)
-              if [ "$steps" -eq 0 ]; then
-                kind="runner no-show (cancelled with 0 steps)"
-              else
-                echo "cancelled after $steps steps (manual cancel); not reported"; exit 0
-              fi ;;
-            failure) kind="failed" ;;
-            *) kind="$result (run conclusion $(jq -r .conclusion <<<"$run"))" ;;
-          esac
-          title="macOS build + smoke: failing outside the merge gate"
-          body="macOS build + smoke: $kind. Event: $event, commit $sha, run $url"
-          echo "$body"
-          if [ -n "${DRY_RUN:-}" ]; then exit 0; fi
-          n=$(gh issue list --state open --search "\"$title\" in:title" --json number,title \
-            | jq -r --arg t "$title" '[.[] | select(.title == $t) | .number] | first // empty')
-          if [ -n "$n" ]; then
-            gh issue comment "$n" --body "$body"
-            echo "commented on #$n"
-          else
-            gh issue create --title "$title" --body "$body"
-          fi
+        run: bash scripts/macos_report.sh
