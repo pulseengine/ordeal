@@ -3896,3 +3896,29 @@ artifacts:
         target: VER-103
       - type: part-of-execution
         target: VE-088
+
+  - id: VE-089
+    type: verification-execution
+    title: "Deadline inside one assertion (VER-102, #387): canonicalization probe at 4096 nodes and per-phase charge tests"
+    status: implemented
+    fields:
+      environment: macOS arm64, rustc 1.100.0, debug build (tests) and release build (probe, perf gate), nice -n 19
+      executor: local
+      timestamp: 2026-12-17 07:04:33+00:00
+      version: b3ec6fc + fix/387-deadline-canon
+    links:
+      - type: traces-to
+        target: TR-102
+
+  - id: VV-167
+    type: verification-verdict
+    title: "VER-102 pass after #387: a deadline bounds the work inside one large assertion and every clocked phase on its own"
+    status: implemented
+    fields:
+      evidence: "cargo test -p ordeal --locked --no-fail-fast: 391 passed, 0 failed (336 lib). New deadline tests: the #387 probe at 4096 nodes (add chain, extract-concat chain) answers Unknown within the deadline plus the stated slack; per-phase tests for canonicalization, the DAG walk, the derived-op rewrite, the sliver boolean and bitvector walks, the array and call congruence loops, and the SAT clause scan and load. Negative controls: removing each tick or charge failed exactly its test (exit 101 each); on b3ec6fc both probes fail (add 35.1 s against a 25.8 s bound, concat 66.1 s against 56.7 s). Byte-identical canonical output: a differential test against the pre-#387 pass on 20000 random terms, and a temporary cross-check of every canonicalization passed the full suite and the #283 perf gate (28 queries). Release probe under check_with_deadline(50): n=1000 4.2 s -> 50.5 ms, n=4000 300.6 s -> 50.8 ms."
+      verdict: pass
+    links:
+      - type: result-of
+        target: VER-102
+      - type: part-of-execution
+        target: VE-089

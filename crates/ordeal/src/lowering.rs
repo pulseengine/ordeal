@@ -69,6 +69,7 @@
 //! already share the given width (this module does not sort-check — build
 //! well-sorted terms and validate with [`crate::eval::bv_sort`]).
 
+use crate::deadline::{Clock, Expired};
 use crate::eval::{self, EvalError};
 use crate::term::{BoolTerm, BvTerm, Sort};
 
@@ -259,119 +260,215 @@ pub fn rewrite_srem(a: BvTerm, b: BvTerm, width: u32) -> BvTerm {
 /// `check_with_query` does not. Fails only on an ill-sorted term (the width
 /// of a derived op is its operand's width, which [`eval::bv_sort`] supplies).
 pub fn expand_bv(t: &BvTerm) -> Result<BvTerm, EvalError> {
-    use BvTerm::*;
-    let width = |x: &BvTerm| eval::bv_sort(x).map(|s| s.width);
-    Ok(match t {
-        Const { .. } | Var { .. } => t.clone(),
-        Add(a, b) => Add(bx(expand_bv(a)?), bx(expand_bv(b)?)),
-        Sub(a, b) => Sub(bx(expand_bv(a)?), bx(expand_bv(b)?)),
-        Mul(a, b) => Mul(bx(expand_bv(a)?), bx(expand_bv(b)?)),
-        Udiv(a, b) => Udiv(bx(expand_bv(a)?), bx(expand_bv(b)?)),
-        Urem(a, b) => Urem(bx(expand_bv(a)?), bx(expand_bv(b)?)),
-        And(a, b) => And(bx(expand_bv(a)?), bx(expand_bv(b)?)),
-        Or(a, b) => Or(bx(expand_bv(a)?), bx(expand_bv(b)?)),
-        Xor(a, b) => Xor(bx(expand_bv(a)?), bx(expand_bv(b)?)),
-        Shl(a, b) => Shl(bx(expand_bv(a)?), bx(expand_bv(b)?)),
-        Lshr(a, b) => Lshr(bx(expand_bv(a)?), bx(expand_bv(b)?)),
-        Ashr(a, b) => Ashr(bx(expand_bv(a)?), bx(expand_bv(b)?)),
-        Rotr(a, b) => Rotr(bx(expand_bv(a)?), bx(expand_bv(b)?)),
-        Extract { hi, lo, arg } => Extract {
-            hi: *hi,
-            lo: *lo,
-            arg: bx(expand_bv(arg)?),
-        },
-        Concat(a, b) => Concat(bx(expand_bv(a)?), bx(expand_bv(b)?)),
-        ZeroExt { by, arg } => ZeroExt {
-            by: *by,
-            arg: bx(expand_bv(arg)?),
-        },
-        SignExt { by, arg } => SignExt {
-            by: *by,
-            arg: bx(expand_bv(arg)?),
-        },
-        Ite { cond, then_, else_ } => Ite {
-            cond: Box::new(expand_bool(cond)?),
-            then_: bx(expand_bv(then_)?),
-            else_: bx(expand_bv(else_)?),
-        },
-        Not(a) => {
-            let a = expand_bv(a)?;
-            let w = width(&a)?;
-            rewrite_not(a, w)
-        }
-        Neg(a) => {
-            let a = expand_bv(a)?;
-            let w = width(&a)?;
-            rewrite_neg(a, w)
-        }
-        Rotl(a, b) => {
-            let (a, b) = (expand_bv(a)?, expand_bv(b)?);
-            let w = width(&a)?;
-            rewrite_rotl(a, b, w)
-        }
-        Sdiv(a, b) => {
-            let (a, b) = (expand_bv(a)?, expand_bv(b)?);
-            let w = width(&a)?;
-            rewrite_sdiv(a, b, w)
-        }
-        Srem(a, b) => {
-            let (a, b) = (expand_bv(a)?, expand_bv(b)?);
-            let w = width(&a)?;
-            rewrite_srem(a, b, w)
-        }
-    })
+    expand_bv_m(t, &mut Clock::unbounded())
+        .map(|(t, _)| t)
+        .map_err(ExpandStop::eval)
 }
 
 /// [`expand_bv`] under a boolean term.
 pub fn expand_bool(t: &BoolTerm) -> Result<BoolTerm, EvalError> {
-    use BoolTerm::*;
-    let eb = |a: &BvTerm, b: &BvTerm| -> Result<(Box<BvTerm>, Box<BvTerm>), EvalError> {
-        Ok((bx(expand_bv(a)?), bx(expand_bv(b)?)))
+    expand_bool_until(t, &mut Clock::unbounded()).map_err(ExpandStop::eval)
+}
+
+/// Why [`expand_bool_until`] stopped: an ill-sorted term (the error
+/// [`expand_bool`] returns) or an expired deadline.
+#[derive(Debug)]
+pub(crate) enum ExpandStop {
+    Eval(EvalError),
+    Expired,
+}
+
+impl ExpandStop {
+    /// The error of an unbounded run, which has no deadline to pass.
+    fn eval(self) -> EvalError {
+        match self {
+            ExpandStop::Eval(e) => e,
+            ExpandStop::Expired => unreachable!("an unbounded clock never expires"),
+        }
+    }
+}
+
+impl From<EvalError> for ExpandStop {
+    fn from(e: EvalError) -> Self {
+        ExpandStop::Eval(e)
+    }
+}
+
+impl From<Expired> for ExpandStop {
+    fn from(_: Expired) -> Self {
+        ExpandStop::Expired
+    }
+}
+
+/// [`expand_bool`] on the clock of a bounded call (#387): the same term, or
+/// `Err(ExpandStop::Expired)` once the deadline passes part-way. One tick
+/// per node, and at each derived op the work of its rewrite charged before
+/// it runs: the operand's sort check (its size) and the rewritten term
+/// (its size, [`rewrite_size`]), which copies the operands — on a deep
+/// chain of derived ops this pass is quadratic, and nested `bvsdiv` /
+/// `bvsrem` grow the term exponentially.
+pub(crate) fn expand_bool_until(t: &BoolTerm, clock: &mut Clock) -> Result<BoolTerm, ExpandStop> {
+    expand_bool_m(t, clock).map(|(t, _)| t)
+}
+
+/// The size in nodes of the rewrite of a derived op whose operands have
+/// sizes `sa` and `sb` (`sb` unused for the unary ops), at `width` — what
+/// [`rewrite_not`], [`rewrite_neg`], [`rewrite_rotl`], [`rewrite_sdiv`] and
+/// [`rewrite_srem`] build (pinned against a node count by the tests).
+fn rewrite_size(op: &BvTerm, sa: u64, sb: u64, width: u32) -> u64 {
+    match op {
+        // xor(x, ones) / sub(0, x).
+        BvTerm::Not(_) | BvTerm::Neg(_) => sa + 2,
+        // rotr(a, sub(0, b)), or rotr(a, urem(sub(w, urem(b, w)), w)).
+        BvTerm::Rotl(..) if width.is_power_of_two() => sa + sb + 3,
+        BvTerm::Rotl(..) => sa + sb + 7,
+        // sign masks sa+2, sb+2; |x| = 3x+6; the quotient and the sign fix.
+        BvTerm::Sdiv(..) => 5 * (sa + sb) + 25,
+        // sub(a, mul(sdiv(a, b), b)).
+        BvTerm::Srem(..) => 6 * (sa + sb) + 27,
+        _ => unreachable!("only the derived ops are rewritten"),
+    }
+}
+
+/// The expanded term and its size in nodes.
+type Sized<T> = (T, u64);
+
+fn expand_bv_m(t: &BvTerm, clock: &mut Clock) -> Result<Sized<BvTerm>, ExpandStop> {
+    use BvTerm::*;
+    clock.tick()?;
+    let mut bin = |f: fn(Box<BvTerm>, Box<BvTerm>) -> BvTerm,
+                   a: &BvTerm,
+                   b: &BvTerm|
+     -> Result<Sized<BvTerm>, ExpandStop> {
+        let (a, sa) = expand_bv_m(a, clock)?;
+        let (b, sb) = expand_bv_m(b, clock)?;
+        Ok((f(bx(a), bx(b)), 1 + sa + sb))
     };
     Ok(match t {
-        Eq(a, b) => {
-            let (a, b) = eb(a, b)?;
-            Eq(a, b)
+        Const { .. } | Var { .. } => (t.clone(), 1),
+        Add(a, b) => bin(Add, a, b)?,
+        Sub(a, b) => bin(Sub, a, b)?,
+        Mul(a, b) => bin(Mul, a, b)?,
+        Udiv(a, b) => bin(Udiv, a, b)?,
+        Urem(a, b) => bin(Urem, a, b)?,
+        And(a, b) => bin(And, a, b)?,
+        Or(a, b) => bin(Or, a, b)?,
+        Xor(a, b) => bin(Xor, a, b)?,
+        Shl(a, b) => bin(Shl, a, b)?,
+        Lshr(a, b) => bin(Lshr, a, b)?,
+        Ashr(a, b) => bin(Ashr, a, b)?,
+        Rotr(a, b) => bin(Rotr, a, b)?,
+        Concat(a, b) => bin(Concat, a, b)?,
+        Extract { hi, lo, arg } => {
+            let (arg, sa) = expand_bv_m(arg, clock)?;
+            (
+                Extract {
+                    hi: *hi,
+                    lo: *lo,
+                    arg: bx(arg),
+                },
+                1 + sa,
+            )
         }
-        Ne(a, b) => {
-            let (a, b) = eb(a, b)?;
-            Ne(a, b)
+        ZeroExt { by, arg } => {
+            let (arg, sa) = expand_bv_m(arg, clock)?;
+            (
+                ZeroExt {
+                    by: *by,
+                    arg: bx(arg),
+                },
+                1 + sa,
+            )
         }
-        Ult(a, b) => {
-            let (a, b) = eb(a, b)?;
-            Ult(a, b)
+        SignExt { by, arg } => {
+            let (arg, sa) = expand_bv_m(arg, clock)?;
+            (
+                SignExt {
+                    by: *by,
+                    arg: bx(arg),
+                },
+                1 + sa,
+            )
         }
-        Ule(a, b) => {
-            let (a, b) = eb(a, b)?;
-            Ule(a, b)
+        Ite { cond, then_, else_ } => {
+            let (cond, sc) = expand_bool_m(cond, clock)?;
+            let (then_, st) = expand_bv_m(then_, clock)?;
+            let (else_, se) = expand_bv_m(else_, clock)?;
+            (
+                Ite {
+                    cond: Box::new(cond),
+                    then_: bx(then_),
+                    else_: bx(else_),
+                },
+                1 + sc + st + se,
+            )
         }
-        Ugt(a, b) => {
-            let (a, b) = eb(a, b)?;
-            Ugt(a, b)
+        Not(a) | Neg(a) => {
+            let (a, sa) = expand_bv_m(a, clock)?;
+            clock.charge(sa)?;
+            let w = eval::bv_sort(&a)?.width;
+            let size = rewrite_size(t, sa, 0, w);
+            clock.charge(size)?;
+            let r = if matches!(t, Not(_)) {
+                rewrite_not(a, w)
+            } else {
+                rewrite_neg(a, w)
+            };
+            (r, size)
         }
-        Uge(a, b) => {
-            let (a, b) = eb(a, b)?;
-            Uge(a, b)
+        Rotl(a, b) | Sdiv(a, b) | Srem(a, b) => {
+            let (a, sa) = expand_bv_m(a, clock)?;
+            let (b, sb) = expand_bv_m(b, clock)?;
+            clock.charge(sa)?;
+            let w = eval::bv_sort(&a)?.width;
+            let size = rewrite_size(t, sa, sb, w);
+            clock.charge(size)?;
+            let r = match t {
+                Rotl(..) => rewrite_rotl(a, b, w),
+                Sdiv(..) => rewrite_sdiv(a, b, w),
+                _ => rewrite_srem(a, b, w),
+            };
+            (r, size)
         }
-        Slt(a, b) => {
-            let (a, b) = eb(a, b)?;
-            Slt(a, b)
+    })
+}
+
+fn expand_bool_m(t: &BoolTerm, clock: &mut Clock) -> Result<Sized<BoolTerm>, ExpandStop> {
+    use BoolTerm::*;
+    clock.tick()?;
+    let mut cmp = |f: fn(Box<BvTerm>, Box<BvTerm>) -> BoolTerm,
+                   a: &BvTerm,
+                   b: &BvTerm|
+     -> Result<Sized<BoolTerm>, ExpandStop> {
+        let (a, sa) = expand_bv_m(a, clock)?;
+        let (b, sb) = expand_bv_m(b, clock)?;
+        Ok((f(bx(a), bx(b)), 1 + sa + sb))
+    };
+    Ok(match t {
+        Eq(a, b) => cmp(Eq, a, b)?,
+        Ne(a, b) => cmp(Ne, a, b)?,
+        Ult(a, b) => cmp(Ult, a, b)?,
+        Ule(a, b) => cmp(Ule, a, b)?,
+        Ugt(a, b) => cmp(Ugt, a, b)?,
+        Uge(a, b) => cmp(Uge, a, b)?,
+        Slt(a, b) => cmp(Slt, a, b)?,
+        Sle(a, b) => cmp(Sle, a, b)?,
+        Sgt(a, b) => cmp(Sgt, a, b)?,
+        Sge(a, b) => cmp(Sge, a, b)?,
+        Not(x) => {
+            let (x, sx) = expand_bool_m(x, clock)?;
+            (Not(Box::new(x)), 1 + sx)
         }
-        Sle(a, b) => {
-            let (a, b) = eb(a, b)?;
-            Sle(a, b)
+        And(a, b) => {
+            let (a, sa) = expand_bool_m(a, clock)?;
+            let (b, sb) = expand_bool_m(b, clock)?;
+            (And(Box::new(a), Box::new(b)), 1 + sa + sb)
         }
-        Sgt(a, b) => {
-            let (a, b) = eb(a, b)?;
-            Sgt(a, b)
+        Or(a, b) => {
+            let (a, sa) = expand_bool_m(a, clock)?;
+            let (b, sb) = expand_bool_m(b, clock)?;
+            (Or(Box::new(a), Box::new(b)), 1 + sa + sb)
         }
-        Sge(a, b) => {
-            let (a, b) = eb(a, b)?;
-            Sge(a, b)
-        }
-        Not(x) => Not(Box::new(expand_bool(x)?)),
-        And(a, b) => And(Box::new(expand_bool(a)?), Box::new(expand_bool(b)?)),
-        Or(a, b) => Or(Box::new(expand_bool(a)?), Box::new(expand_bool(b)?)),
     })
 }
 
@@ -379,6 +476,93 @@ pub fn expand_bool(t: &BoolTerm) -> Result<BoolTerm, EvalError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn nodes_bv(t: &BvTerm) -> u64 {
+        use BvTerm::*;
+        match t {
+            Const { .. } | Var { .. } => 1,
+            Extract { arg, .. }
+            | ZeroExt { arg, .. }
+            | SignExt { arg, .. }
+            | Not(arg)
+            | Neg(arg) => 1 + nodes_bv(arg),
+            Ite { cond, then_, else_ } => 1 + nodes_bool(cond) + nodes_bv(then_) + nodes_bv(else_),
+            Add(a, b)
+            | Sub(a, b)
+            | Mul(a, b)
+            | Udiv(a, b)
+            | Urem(a, b)
+            | And(a, b)
+            | Or(a, b)
+            | Xor(a, b)
+            | Shl(a, b)
+            | Lshr(a, b)
+            | Ashr(a, b)
+            | Rotr(a, b)
+            | Rotl(a, b)
+            | Sdiv(a, b)
+            | Srem(a, b)
+            | Concat(a, b) => 1 + nodes_bv(a) + nodes_bv(b),
+        }
+    }
+
+    fn nodes_bool(t: &BoolTerm) -> u64 {
+        match t {
+            BoolTerm::Not(x) => 1 + nodes_bool(x),
+            BoolTerm::And(a, b) | BoolTerm::Or(a, b) => 1 + nodes_bool(a) + nodes_bool(b),
+            BoolTerm::Eq(a, b)
+            | BoolTerm::Ne(a, b)
+            | BoolTerm::Ult(a, b)
+            | BoolTerm::Ule(a, b)
+            | BoolTerm::Ugt(a, b)
+            | BoolTerm::Uge(a, b)
+            | BoolTerm::Slt(a, b)
+            | BoolTerm::Sle(a, b)
+            | BoolTerm::Sgt(a, b)
+            | BoolTerm::Sge(a, b) => 1 + nodes_bv(a) + nodes_bv(b),
+        }
+    }
+
+    /// #387: the size the clocked rewrite charges and reports for every
+    /// derived op is the size of the term it builds, at a power-of-two and
+    /// another width, over operands of several sizes; and the clocked
+    /// expansion is the unclocked one, with that size.
+    #[test]
+    fn rewrite_size_is_the_rewritten_term_size() {
+        let leaf = |w: u32| BvTerm::Var {
+            name: "x".into(),
+            sort: Sort::new(w),
+        };
+        for w in [8u32, 5] {
+            let small = leaf(w);
+            let big = BvTerm::Add(
+                Box::new(BvTerm::Mul(Box::new(leaf(w)), Box::new(leaf(w)))),
+                Box::new(leaf(w)),
+            );
+            for (a, b) in [
+                (&small, &small),
+                (&big, &small),
+                (&small, &big),
+                (&big, &big),
+            ] {
+                let b2 = |f: fn(Box<BvTerm>, Box<BvTerm>) -> BvTerm| {
+                    f(Box::new(a.clone()), Box::new(b.clone()))
+                };
+                for op in [
+                    BvTerm::Not(Box::new(a.clone())),
+                    BvTerm::Neg(Box::new(a.clone())),
+                    b2(BvTerm::Rotl),
+                    b2(BvTerm::Sdiv),
+                    b2(BvTerm::Srem),
+                ] {
+                    let (got, size) =
+                        expand_bv_m(&op, &mut Clock::unbounded()).expect("sorted, unbounded");
+                    assert_eq!(size, nodes_bv(&got), "w={w} {op:?}");
+                    assert_eq!(format!("{got:?}"), format!("{:?}", expand_bv(&op).unwrap()));
+                }
+            }
+        }
+    }
 
     /// Soundness regression (0.22.1): `bvrotl` equals the SMT-LIB
     /// rotate-left (evaluated directly as a left rotation by `b mod w`) at
