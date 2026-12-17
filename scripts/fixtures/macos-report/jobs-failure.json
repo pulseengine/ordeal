@@ -1,0 +1,19 @@
+{
+  "jobs": [
+    {
+      "conclusion": "failure",
+      "name": "macOS build + smoke",
+      "steps": [
+        {
+          "name": "x",
+          "conclusion": "failure"
+        }
+      ]
+    },
+    {
+      "conclusion": "skipped",
+      "name": "Report macOS failure",
+      "steps": []
+    }
+  ]
+}

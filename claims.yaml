@@ -532,6 +532,7 @@ claims:
           - Perf + proof-size gate (#283)   # advisory until the owner decides (TR-081)
           - kiln runner (advisory, meld-fused ordeal.wasm)   # third wasm runner, advisory
           - WASI 0.3 canary (advisory, nightly-2026-11-13, wasmtime)   # p3 pilot, nightly, advisory
+          - macOS report plant control   # #383, advisory: not in branch protection
       - kind: count-min            # the claim gate runs inside the required Test job (native build)
         pattern: 'tools/claim-check/target/release/claim-check claims\.yaml'
         glob: .github/workflows/ci.yml

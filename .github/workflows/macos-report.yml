@@ -1,0 +1,53 @@
+name: macOS report
+
+# Opens or updates the macOS tracking issue after a "macOS" run that did not
+# succeed. It runs as its own workflow because GitHub fails the whole macOS
+# run when no hosted runner picks the job up ("The job was not acquired by
+# Runner of type hosted even after multiple attempts"), and then skips every
+# later job of that run, always() included: run 49657019993 lost its report
+# that way on 2026-12-15. workflow_dispatch replays the report for one run id.
+#
+# workflow_run runs with this repository's token whatever triggered the
+# macOS run, so this workflow checks out only the default branch (the
+# reporter, scripts/macos_report.sh), reads only run and job metadata
+# through the API, and reports only on runs of this repository
+# triggered by push, schedule or workflow_dispatch. macOS has no
+# pull_request trigger; the filter keeps it that way if one is added.
+
+on:
+  workflow_run:
+    workflows: [macOS]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "id of a macOS run to report on"
+        required: true
+
+permissions: {}
+
+jobs:
+  report:
+    name: Report macOS failure
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion != 'success' &&
+       contains(fromJSON('["push","schedule","workflow_dispatch"]'), github.event.workflow_run.event) &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read      # the macOS run's job conclusion and step count
+      contents: read     # checkout of the default branch for the reporter script
+      issues: write      # the tracking issue
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id || inputs.run_id }}
+    steps:
+      # Default branch only: under workflow_run, checkout takes github.sha,
+      # the default branch head, never the triggering run's head.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Open or update the tracking issue
+        run: bash scripts/macos_report.sh
