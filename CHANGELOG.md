@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-12-17
+
+Two features for loom, which takes ordeal from crates.io: shared-term
+(DAG) input, so a query that reuses its subterms is decided in time and
+size linear in the DAG rather than its tree expansion, and a check
+deadline that bounds the whole call (array elimination, canonicalization,
+lowering, bit-blasting, Tseitin, clause loading and search), including
+the work inside one large assertion (#387). Both are additive; existing
+calls and every verdict and certificate are unchanged. The no-WASI entry
+point (#357, TR-100) moved to v0.40.0.
+
+Falsification: this release is wrong if `check_with_deadline(d)` or
+`check_sliver_with_deadline(d)` returns later than `d` plus the slack
+documented on those functions for any input, if it returns Sat or Unsat
+where the unbounded call returns the other, or if a `TermDag` query gets
+a different verdict from its tree expansion.
+
 ### Added
 
 - **Shared-term (DAG) input for the core and the sliver (#374, TR-103,
@@ -2768,7 +2785,8 @@ Z3 on the same query.
   - Minimal CLI printing the version and roadmap status notice.
   - Documentation: README, ARCHITECTURE, ROADMAP, AGENTS, CLAUDE.
 
-[Unreleased]: https://github.com/pulseengine/ordeal/compare/v0.38.2...HEAD
+[Unreleased]: https://github.com/pulseengine/ordeal/compare/v0.39.0...HEAD
+[0.39.0]: https://github.com/pulseengine/ordeal/releases/tag/v0.39.0
 [0.38.2]: https://github.com/pulseengine/ordeal/releases/tag/v0.38.2
 [0.38.1]: https://github.com/pulseengine/ordeal/releases/tag/v0.38.1
 [0.38.0]: https://github.com/pulseengine/ordeal/releases/tag/v0.38.0
