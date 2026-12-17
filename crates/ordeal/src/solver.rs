@@ -769,8 +769,10 @@ impl Solver {
     /// module-level soundness contract.
     ///
     /// Since #375 the deadline bounds the **whole call**, not only the SAT
-    /// search: canonicalization and DAG building (checked per assertion),
-    /// the AIG hint pass (per gate), loading the clause database (per
+    /// search: the derived-op rewrite, canonicalization and DAG building
+    /// (since #387 charged with their work inside each assertion — per
+    /// node, per operand formatted, per subterm sort-checked — so one large
+    /// assertion cannot overrun), the AIG hint pass (per gate), loading the clause database (per
     /// clause), the descent between decisions (per propagated literal) and
     /// the search (per conflict). The clock is read once every few thousand
     /// such steps, so its cost is negligible. What it cannot interrupt is a
@@ -1359,8 +1361,10 @@ impl Solver {
     }
 
     /// [`Solver::lower_with`] on the clock of a bounded call (#375): one
-    /// tick per assertion canonicalized and built into the DAG, one per raw
-    /// gate in the hint pass, and the size of each trusted kernel pass
+    /// tick per assertion, and inside it (#387) the derived-op rewrite,
+    /// canonicalization and the DAG walk charged with their actual work
+    /// (all three are superlinear on a deep term), one tick per raw gate in
+    /// the hint pass, and the size of each trusted kernel pass
     /// (`encode`, `compact`, `tseitin`) charged before it starts — those
     /// passes run to completion once started. `Err(Stop::Expired)` once
     /// the deadline passes, `Err(Stop::Refused)` where `lower_with` is
@@ -1402,11 +1406,13 @@ impl Solver {
             // #192 phase 5: on the default path the formerly derived ops are
             // rewritten into the core first (the v0.27.0 lowering, so the
             // shipped bytes are unchanged); on the query-carrying path they
-            // stay nodes with proven rules. Untrusted either way.
+            // stay nodes with proven rules. Untrusted either way. Charged
+            // to the clock per node and per rewrite (#387).
             let a = match derived {
-                DerivedOps::Rewrite => match crate::lowering::expand_bool(a) {
+                DerivedOps::Rewrite => match crate::lowering::expand_bool_until(a, clock) {
                     Ok(t) => t,
-                    Err(_) => return Err(Stop::Refused),
+                    Err(crate::lowering::ExpandStop::Expired) => return Err(Stop::Expired),
+                    Err(crate::lowering::ExpandStop::Eval(_)) => return Err(Stop::Refused),
                 },
                 DerivedOps::Nodes => a.clone(),
             };
@@ -1414,10 +1420,14 @@ impl Solver {
             // commutative-operand ordering + const-folding so equal-but-
             // structurally-different terms share a node. Soundness is unaffected
             // — Unsat stays LRAT-checked, and the SAT model self-check
-            // re-evaluates against the ORIGINAL assertions.
-            let a = crate::canon::canonicalize_bool(&a);
-            if builder.assert_root(&a).is_err() {
-                return Err(Stop::Refused);
+            // re-evaluates against the ORIGINAL assertions. Superlinear on a
+            // deep term, so it charges the clock with its work (#387): one
+            // large assertion cannot overrun the deadline.
+            let a = crate::canon::canonicalize_bool_until(&a, clock)?;
+            match builder.assert_root_until(&a, clock) {
+                Ok(()) => {}
+                Err(Ok(Expired)) => return Err(Stop::Expired),
+                Err(Err(_)) => return Err(Stop::Refused),
             }
         }
         Self::lower_dag(builder.finish(), options, clock)

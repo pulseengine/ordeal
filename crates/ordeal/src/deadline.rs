@@ -66,6 +66,13 @@ impl Clock {
         }
     }
 
+    /// Whether this clock has a deadline at all. A pass that must do extra
+    /// bookkeeping only to know what to charge (the per-subterm sizes of
+    /// `DagBuilder::assert_root_until`, #387) skips it when there is none.
+    pub(crate) fn is_bounded(&self) -> bool {
+        self.at.is_some()
+    }
+
     /// Charge `units` of work; once [`STRIDE`] units have accumulated, read
     /// the time and fail if the deadline has passed. A call whose whole
     /// work stays under one stride never reads the time, so a query small

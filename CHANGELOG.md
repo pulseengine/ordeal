@@ -91,6 +91,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   blasting the multiplier, is `Unknown` at 0 ms and decided under any
   realistic deadline.
 
+### Fixed
+
+- **A check deadline bounds the work inside one large assertion (#387,
+  TR-102, VER-102).** The clock was ticked once per assertion, but the
+  passes inside one assertion are superlinear on a deep term and never
+  read it: one `Ne(a, a)` over a left-nested `bvadd` chain of 1 000
+  width-1 variables took 4.2 s under `check_with_deadline(50)`, and 300 s
+  at 4 000. Canonicalization, the derived-op rewrite and the term-DAG
+  walk now charge the clock with their actual work: one unit per node,
+  the operand sizes of every commutative ordering (which formats both
+  operands), the node size of every constant fold, and the subterm size
+  of every sort check, each charged before it runs. The constant fold no
+  longer re-evaluates a subterm that cannot fold: a node whose operand is
+  not a literal is skipped (the evaluator is strict in every operand but
+  an `ite` branch, which is handled exactly), so on a deep chain the fold
+  is linear instead of cubic. The canonical output is byte-identical: a
+  differential test holds the pass to the pre-#387 one, kept as a test
+  oracle, on 20 000 random terms; with the oracle cross-checking every
+  canonicalization, the whole test suite and the #283 perf and proof-size
+  gate passed with no difference. Measured (release, macOS arm64,
+  `check_with_deadline(50)`): 1 000 variables 4.2 s -> 50.5 ms, 4 000
+  variables 300.6 s -> 50.8 ms. At loom's 4 096-node cap the unbounded
+  `check` of the `bvadd` chain went 4.5 s -> 265 ms, `bvmul` 4.5 s ->
+  228 ms, `extract(concat)` 9.5 s -> 24 ms. New tests make each clocked
+  phase dominate its run, so removing any one charge fails one of them:
+  canonicalization, the DAG walk, the rewrite, the sliver elimination's
+  boolean and bitvector walks and both congruence loops, and the SAT
+  clause scan and load (the last six were planted as mutants by a review
+  and passed every deadline test before).
+
 ## [0.38.2] - 2026-12-09
 
 A security patch. **The v0.38.1 lockfile holds serde_json 1.0.154, which

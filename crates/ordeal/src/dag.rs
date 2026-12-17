@@ -202,6 +202,15 @@ impl DagBuilder {
     /// The node of a bitvector term. Visits operands left to right (the
     /// old walk's order), sort-checking each term as it did.
     pub fn bv(&mut self, t: &BvTerm) -> Result<usize, EvalError> {
+        self.bv_m(t, None).map_err(Halt::eval)
+    }
+
+    /// [`DagBuilder::bv`], charging `m` (when given) the cost of each
+    /// node's sort check — the size of its subterm — before it runs.
+    fn bv_m(&mut self, t: &BvTerm, mut m: Option<&mut Meter<'_>>) -> Result<usize, Halt> {
+        if let Some(m) = m.as_deref_mut() {
+            m.charge(t)?;
+        }
         let width = eval::bv_sort(t)?.width;
         Ok(match t {
             BvTerm::Const { value, .. } => {
@@ -225,51 +234,51 @@ impl DagBuilder {
                 self.dag.vars.push((name.clone(), width, i));
                 i
             }
-            BvTerm::Add(a, b) => self.bin(tag::ADD, a, b, k::DagNode::Add)?,
-            BvTerm::Sub(a, b) => self.bin(tag::SUB, a, b, k::DagNode::Sub)?,
-            BvTerm::Mul(a, b) => self.bin(tag::MUL, a, b, k::DagNode::Mul)?,
-            BvTerm::Udiv(a, b) => self.bin(tag::UDIV, a, b, k::DagNode::Udiv)?,
-            BvTerm::Urem(a, b) => self.bin(tag::UREM, a, b, k::DagNode::Urem)?,
-            BvTerm::And(a, b) => self.bin(tag::AND, a, b, k::DagNode::And)?,
-            BvTerm::Or(a, b) => self.bin(tag::OR, a, b, k::DagNode::Or)?,
-            BvTerm::Xor(a, b) => self.bin(tag::XOR, a, b, k::DagNode::Xor)?,
-            BvTerm::Shl(a, b) => self.bin(tag::SHL, a, b, k::DagNode::Shl)?,
-            BvTerm::Lshr(a, b) => self.bin(tag::LSHR, a, b, k::DagNode::Lshr)?,
-            BvTerm::Ashr(a, b) => self.bin(tag::ASHR, a, b, k::DagNode::Ashr)?,
-            BvTerm::Rotr(a, b) => self.bin(tag::ROTR, a, b, k::DagNode::Rotr)?,
+            BvTerm::Add(a, b) => self.bin(m, tag::ADD, a, b, k::DagNode::Add)?,
+            BvTerm::Sub(a, b) => self.bin(m, tag::SUB, a, b, k::DagNode::Sub)?,
+            BvTerm::Mul(a, b) => self.bin(m, tag::MUL, a, b, k::DagNode::Mul)?,
+            BvTerm::Udiv(a, b) => self.bin(m, tag::UDIV, a, b, k::DagNode::Udiv)?,
+            BvTerm::Urem(a, b) => self.bin(m, tag::UREM, a, b, k::DagNode::Urem)?,
+            BvTerm::And(a, b) => self.bin(m, tag::AND, a, b, k::DagNode::And)?,
+            BvTerm::Or(a, b) => self.bin(m, tag::OR, a, b, k::DagNode::Or)?,
+            BvTerm::Xor(a, b) => self.bin(m, tag::XOR, a, b, k::DagNode::Xor)?,
+            BvTerm::Shl(a, b) => self.bin(m, tag::SHL, a, b, k::DagNode::Shl)?,
+            BvTerm::Lshr(a, b) => self.bin(m, tag::LSHR, a, b, k::DagNode::Lshr)?,
+            BvTerm::Ashr(a, b) => self.bin(m, tag::ASHR, a, b, k::DagNode::Ashr)?,
+            BvTerm::Rotr(a, b) => self.bin(m, tag::ROTR, a, b, k::DagNode::Rotr)?,
             // The formerly derived ops (#192 phase 5) become nodes of their
             // own; `Solver::check`'s default path never shows them to the
             // builder (it rewrites them first), `check_with_query` does.
             BvTerm::Not(a) => {
-                let x = self.bv(a)?;
+                let x = self.bv_m(a, m)?;
                 self.intern((tag::BVNOT, x, 0, 0), k::DagNode::BvNot(x))
             }
             BvTerm::Neg(a) => {
-                let x = self.bv(a)?;
+                let x = self.bv_m(a, m)?;
                 self.intern((tag::NEG, x, 0, 0), k::DagNode::Neg(x))
             }
-            BvTerm::Rotl(a, b) => self.bin(tag::ROTL, a, b, k::DagNode::Rotl)?,
-            BvTerm::Sdiv(a, b) => self.bin(tag::SDIV, a, b, k::DagNode::Sdiv)?,
-            BvTerm::Srem(a, b) => self.bin(tag::SREM, a, b, k::DagNode::Srem)?,
+            BvTerm::Rotl(a, b) => self.bin(m, tag::ROTL, a, b, k::DagNode::Rotl)?,
+            BvTerm::Sdiv(a, b) => self.bin(m, tag::SDIV, a, b, k::DagNode::Sdiv)?,
+            BvTerm::Srem(a, b) => self.bin(m, tag::SREM, a, b, k::DagNode::Srem)?,
             BvTerm::Extract { hi, lo, arg } => {
-                let x = self.bv(arg)?;
+                let x = self.bv_m(arg, m)?;
                 let (hi, lo) = (*hi as usize, *lo as usize);
                 self.intern((tag::EXTRACT, x, hi, lo), k::DagNode::Extract(hi, lo, x))
             }
-            BvTerm::Concat(a, b) => self.bin(tag::CONCAT, a, b, k::DagNode::Concat)?,
+            BvTerm::Concat(a, b) => self.bin(m, tag::CONCAT, a, b, k::DagNode::Concat)?,
             BvTerm::ZeroExt { by, arg } => {
-                let x = self.bv(arg)?;
+                let x = self.bv_m(arg, m)?;
                 let by = *by as usize;
                 self.intern((tag::ZEXT, x, by, 0), k::DagNode::ZeroExt(x, by))
             }
             BvTerm::SignExt { by, arg } => {
-                let x = self.bv(arg)?;
+                let x = self.bv_m(arg, m)?;
                 let by = *by as usize;
                 self.intern((tag::SEXT, x, by, 0), k::DagNode::SignExt(x, by))
             }
             BvTerm::Ite { cond, then_, else_ } => {
-                let c = self.boolean(cond)?;
-                let (x, y) = (self.bv(then_)?, self.bv(else_)?);
+                let c = self.boolean_m(cond, m.as_deref_mut())?;
+                let (x, y) = (self.bv_m(then_, m.as_deref_mut())?, self.bv_m(else_, m)?);
                 self.intern((tag::ITE, c, x, y), k::DagNode::Ite(c, x, y))
             }
         })
@@ -277,49 +286,56 @@ impl DagBuilder {
 
     fn bin(
         &mut self,
+        mut m: Option<&mut Meter<'_>>,
         tag: u8,
         a: &BvTerm,
         b: &BvTerm,
         mk: fn(usize, usize) -> k::DagNode,
-    ) -> Result<usize, EvalError> {
-        let (x, y) = (self.bv(a)?, self.bv(b)?);
+    ) -> Result<usize, Halt> {
+        let (x, y) = (self.bv_m(a, m.as_deref_mut())?, self.bv_m(b, m)?);
         Ok(self.intern((tag, x, y, 0), mk(x, y)))
     }
 
     fn cmp(
         &mut self,
+        mut m: Option<&mut Meter<'_>>,
         tag: u8,
         a: &BvTerm,
         b: &BvTerm,
         mk: fn(usize, usize) -> k::DagNode,
-    ) -> Result<usize, EvalError> {
-        let (x, y) = (self.bv(a)?, self.bv(b)?);
+    ) -> Result<usize, Halt> {
+        let (x, y) = (self.bv_m(a, m.as_deref_mut())?, self.bv_m(b, m)?);
         Ok(self.intern((tag, x, y, 0), mk(x, y)))
     }
 
     /// The node of a boolean term.
     pub fn boolean(&mut self, t: &BoolTerm) -> Result<usize, EvalError> {
+        self.boolean_m(t, None).map_err(Halt::eval)
+    }
+
+    /// [`DagBuilder::boolean`] under an optional [`Meter`].
+    fn boolean_m(&mut self, t: &BoolTerm, mut m: Option<&mut Meter<'_>>) -> Result<usize, Halt> {
         Ok(match t {
-            BoolTerm::Eq(a, b) => self.cmp(tag::EQ, a, b, k::DagNode::Eq)?,
-            BoolTerm::Ne(a, b) => self.cmp(tag::NE, a, b, k::DagNode::Ne)?,
-            BoolTerm::Ult(a, b) => self.cmp(tag::ULT, a, b, k::DagNode::Ult)?,
-            BoolTerm::Ule(a, b) => self.cmp(tag::ULE, a, b, k::DagNode::Ule)?,
-            BoolTerm::Ugt(a, b) => self.cmp(tag::UGT, a, b, k::DagNode::Ugt)?,
-            BoolTerm::Uge(a, b) => self.cmp(tag::UGE, a, b, k::DagNode::Uge)?,
-            BoolTerm::Slt(a, b) => self.cmp(tag::SLT, a, b, k::DagNode::Slt)?,
-            BoolTerm::Sle(a, b) => self.cmp(tag::SLE, a, b, k::DagNode::Sle)?,
-            BoolTerm::Sgt(a, b) => self.cmp(tag::SGT, a, b, k::DagNode::Sgt)?,
-            BoolTerm::Sge(a, b) => self.cmp(tag::SGE, a, b, k::DagNode::Sge)?,
+            BoolTerm::Eq(a, b) => self.cmp(m, tag::EQ, a, b, k::DagNode::Eq)?,
+            BoolTerm::Ne(a, b) => self.cmp(m, tag::NE, a, b, k::DagNode::Ne)?,
+            BoolTerm::Ult(a, b) => self.cmp(m, tag::ULT, a, b, k::DagNode::Ult)?,
+            BoolTerm::Ule(a, b) => self.cmp(m, tag::ULE, a, b, k::DagNode::Ule)?,
+            BoolTerm::Ugt(a, b) => self.cmp(m, tag::UGT, a, b, k::DagNode::Ugt)?,
+            BoolTerm::Uge(a, b) => self.cmp(m, tag::UGE, a, b, k::DagNode::Uge)?,
+            BoolTerm::Slt(a, b) => self.cmp(m, tag::SLT, a, b, k::DagNode::Slt)?,
+            BoolTerm::Sle(a, b) => self.cmp(m, tag::SLE, a, b, k::DagNode::Sle)?,
+            BoolTerm::Sgt(a, b) => self.cmp(m, tag::SGT, a, b, k::DagNode::Sgt)?,
+            BoolTerm::Sge(a, b) => self.cmp(m, tag::SGE, a, b, k::DagNode::Sge)?,
             BoolTerm::Not(x) => {
-                let x = self.boolean(x)?;
+                let x = self.boolean_m(x, m)?;
                 self.intern((tag::NOT, x, 0, 0), k::DagNode::Not(x))
             }
             BoolTerm::And(a, b) => {
-                let (x, y) = (self.boolean(a)?, self.boolean(b)?);
+                let (x, y) = (self.boolean_m(a, m.as_deref_mut())?, self.boolean_m(b, m)?);
                 self.intern((tag::BAND, x, y, 0), k::DagNode::BoolAnd(x, y))
             }
             BoolTerm::Or(a, b) => {
-                let (x, y) = (self.boolean(a)?, self.boolean(b)?);
+                let (x, y) = (self.boolean_m(a, m.as_deref_mut())?, self.boolean_m(b, m)?);
                 self.intern((tag::BOR, x, y, 0), k::DagNode::BoolOr(x, y))
             }
         })
@@ -328,6 +344,36 @@ impl DagBuilder {
     /// Assert a (canonicalized) boolean term: its node becomes a root.
     pub fn assert_root(&mut self, t: &BoolTerm) -> Result<(), EvalError> {
         let r = self.boolean(t)?;
+        self.dag.roots.push(r);
+        Ok(())
+    }
+
+    /// [`DagBuilder::assert_root`] on the clock of a bounded call (#387):
+    /// the same nodes in the same order, or `Err(Ok(Expired))` once the
+    /// deadline passes part-way (`Err(Err(e))` where `assert_root` fails
+    /// with `e`). The walk sort-checks every subterm it enters
+    /// (`eval::bv_sort`, linear in the subterm), so on a deep chain it is
+    /// quadratic; each check is charged its subterm's size before it runs,
+    /// from sizes taken in one linear pass first. With no deadline the
+    /// sizes are not taken and this is `assert_root`.
+    pub(crate) fn assert_root_until(
+        &mut self,
+        t: &BoolTerm,
+        clock: &mut Clock,
+    ) -> Result<(), Result<Expired, EvalError>> {
+        if !clock.is_bounded() {
+            return self.assert_root(t).map_err(Err);
+        }
+        let mut sizes = HashMap::new();
+        bool_sizes(t, &mut sizes, clock).map_err(Ok)?;
+        let mut m = Meter {
+            clock,
+            sizes: &sizes,
+        };
+        let r = self.boolean_m(t, Some(&mut m)).map_err(|h| match h {
+            Halt::Expired => Ok(Expired),
+            Halt::Eval(e) => Err(e),
+        })?;
         self.dag.roots.push(r);
         Ok(())
     }
@@ -342,6 +388,110 @@ impl DagBuilder {
     pub fn finish(self) -> Dag {
         self.dag
     }
+}
+
+/// Why a metered walk of [`DagBuilder`] stopped: an ill-sorted term (the
+/// unmetered walk's error) or an expired deadline.
+enum Halt {
+    Eval(EvalError),
+    Expired,
+}
+
+impl Halt {
+    /// The error of an unmetered walk, which has no clock to expire.
+    fn eval(self) -> EvalError {
+        match self {
+            Halt::Eval(e) => e,
+            Halt::Expired => unreachable!("an unmetered walk has no clock"),
+        }
+    }
+}
+
+impl From<EvalError> for Halt {
+    fn from(e: EvalError) -> Self {
+        Halt::Eval(e)
+    }
+}
+
+/// The clock of a metered [`DagBuilder`] walk and the size of every
+/// bitvector subterm of the term it walks, keyed by address (the term is
+/// borrowed for the whole walk, so the addresses are stable and distinct).
+struct Meter<'a> {
+    clock: &'a mut Clock,
+    sizes: &'a HashMap<*const BvTerm, u64>,
+}
+
+impl Meter<'_> {
+    /// Charge the sort check of `t`: its size.
+    fn charge(&mut self, t: &BvTerm) -> Result<(), Halt> {
+        let units = self.sizes.get(&std::ptr::from_ref(t)).copied().unwrap_or(1);
+        self.clock.charge(units).map_err(|Expired| Halt::Expired)
+    }
+}
+
+/// The size (nodes, conditions included) of every bitvector subterm under
+/// `t`, one clock tick per node.
+fn bool_sizes(
+    t: &BoolTerm,
+    sizes: &mut HashMap<*const BvTerm, u64>,
+    clock: &mut Clock,
+) -> Result<u64, Expired> {
+    clock.tick()?;
+    Ok(match t {
+        BoolTerm::Eq(a, b)
+        | BoolTerm::Ne(a, b)
+        | BoolTerm::Ult(a, b)
+        | BoolTerm::Ule(a, b)
+        | BoolTerm::Ugt(a, b)
+        | BoolTerm::Uge(a, b)
+        | BoolTerm::Slt(a, b)
+        | BoolTerm::Sle(a, b)
+        | BoolTerm::Sgt(a, b)
+        | BoolTerm::Sge(a, b) => 1 + bv_sizes(a, sizes, clock)? + bv_sizes(b, sizes, clock)?,
+        BoolTerm::Not(x) => 1 + bool_sizes(x, sizes, clock)?,
+        BoolTerm::And(a, b) | BoolTerm::Or(a, b) => {
+            1 + bool_sizes(a, sizes, clock)? + bool_sizes(b, sizes, clock)?
+        }
+    })
+}
+
+fn bv_sizes(
+    t: &BvTerm,
+    sizes: &mut HashMap<*const BvTerm, u64>,
+    clock: &mut Clock,
+) -> Result<u64, Expired> {
+    clock.tick()?;
+    let n = match t {
+        BvTerm::Const { .. } | BvTerm::Var { .. } => 1,
+        BvTerm::Add(a, b)
+        | BvTerm::Sub(a, b)
+        | BvTerm::Mul(a, b)
+        | BvTerm::Udiv(a, b)
+        | BvTerm::Urem(a, b)
+        | BvTerm::And(a, b)
+        | BvTerm::Or(a, b)
+        | BvTerm::Xor(a, b)
+        | BvTerm::Shl(a, b)
+        | BvTerm::Lshr(a, b)
+        | BvTerm::Ashr(a, b)
+        | BvTerm::Rotr(a, b)
+        | BvTerm::Rotl(a, b)
+        | BvTerm::Sdiv(a, b)
+        | BvTerm::Srem(a, b)
+        | BvTerm::Concat(a, b) => 1 + bv_sizes(a, sizes, clock)? + bv_sizes(b, sizes, clock)?,
+        BvTerm::Not(a)
+        | BvTerm::Neg(a)
+        | BvTerm::Extract { arg: a, .. }
+        | BvTerm::ZeroExt { arg: a, .. }
+        | BvTerm::SignExt { arg: a, .. } => 1 + bv_sizes(a, sizes, clock)?,
+        BvTerm::Ite { cond, then_, else_ } => {
+            1 + bool_sizes(cond, sizes, clock)?
+                + bv_sizes(then_, sizes, clock)?
+                + bv_sizes(else_, sizes, clock)?
+        }
+    };
+    sizes.insert(std::ptr::from_ref(t), n);
+    Ok(n)
 }
 
 /// The hint that asks `blast_kernel::compact` for its checked two-level
@@ -832,6 +982,61 @@ mod tests {
     use super::*;
     use crate::aig::{self, AigOptions};
     use crate::term::Sort;
+
+    /// #387: the metered walk builds the same DAG as the unmetered one —
+    /// same nodes in the same order, same constants, roots and variables —
+    /// on a far deadline, with and without hash-consing, and over an `ite`
+    /// whose condition holds comparisons (the sizes are keyed by subterm).
+    #[test]
+    fn metered_walk_builds_the_same_dag() {
+        use std::time::{Duration, Instant};
+        let mut a = var("x0", 8);
+        for k in 1..300 {
+            let x = var(&format!("x{}", k % 7), 8);
+            a = match k % 4 {
+                0 => BvTerm::Add(Box::new(a), Box::new(x)),
+                1 => BvTerm::Mul(Box::new(x), Box::new(a)),
+                2 => BvTerm::Ite {
+                    cond: Box::new(BoolTerm::Ult(Box::new(x.clone()), Box::new(var("c", 8)))),
+                    then_: Box::new(a),
+                    else_: Box::new(x),
+                },
+                _ => BvTerm::Extract {
+                    hi: 7,
+                    lo: 0,
+                    arg: Box::new(BvTerm::Concat(
+                        Box::new(a),
+                        Box::new(BvTerm::Const {
+                            value: k as u128,
+                            sort: Sort::new(8),
+                        }),
+                    )),
+                },
+            };
+        }
+        let q = BoolTerm::Or(
+            Box::new(BoolTerm::Ne(Box::new(a.clone()), Box::new(var("y", 8)))),
+            Box::new(BoolTerm::Not(Box::new(BoolTerm::Eq(
+                Box::new(a),
+                Box::new(var("x3", 8)),
+            )))),
+        );
+        for hash_cons in [true, false] {
+            let mut plain = DagBuilder::new(hash_cons);
+            plain.assert_root(&q).expect("sorted");
+            let mut metered = DagBuilder::new(hash_cons);
+            let mut clock = Clock::until(Instant::now() + Duration::from_secs(3600));
+            assert!(clock.is_bounded());
+            metered
+                .assert_root_until(&q, &mut clock)
+                .expect("far deadline, sorted");
+            let (p, m) = (plain.finish(), metered.finish());
+            assert!(p.nodes == m.nodes, "nodes differ (hash_cons {hash_cons})");
+            assert_eq!(p.bits, m.bits);
+            assert_eq!(p.roots, m.roots);
+            assert_eq!(p.vars, m.vars);
+        }
+    }
 
     fn var(name: &str, w: u32) -> BvTerm {
         BvTerm::Var {
