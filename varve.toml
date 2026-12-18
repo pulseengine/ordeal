@@ -18,9 +18,9 @@ manifest-version = 1
 [toolchain]
 realm   = "covalent"
 channel = "rolling"
-layer   = "2026.11.28"
-# The digest `varve install` verified against the covalent root on 2026-11-27.
-digest  = "sha256:da7f6b48f875349c020e46ba52958f022db4c03b90b70bf91c718ccbbebbbbce"
+layer   = "2026.12.5"
+# The digest `varve install` verified against the covalent root on 2026-12-18.
+digest  = "sha256:c132d2edadac835f12e8d718f854085b324e169a009e1dda3c003eb8a1a6c455"
 # Only the six tools ordeal runs. meld and kiln are PulseEngine tools from
 # the pulseengine layer, used by the advisory kiln runner job in ci.yml. The
 # pulseengine-wasm layer also carries
@@ -28,5 +28,5 @@ digest  = "sha256:da7f6b48f875349c020e46ba52958f022db4c03b90b70bf91c718ccbbebbbb
 # ingest_proof = unverified); this subset keeps them, and wasm-tools and
 # wit-bindgen, off PATH, including in the release jobs that hold id-token
 # and crates.io credentials. wasmtime itself carries build provenance from
-# bytecodealliance/wasmtime publish-artifacts.yml@refs/tags/v51.0.0.
+# bytecodealliance/wasmtime publish-artifacts.yml@refs/tags/v51.0.2.
 tools   = ["rivet", "wsc", "witness", "wasmtime", "meld", "kiln"]
