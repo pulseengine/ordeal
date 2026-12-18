@@ -3922,3 +3922,29 @@ artifacts:
         target: VER-102
       - type: part-of-execution
         target: VE-089
+
+  - id: VE-090
+    type: verification-execution
+    title: "Deadline charges checked by counting clock reads (VER-102, #393): single-charge and all-charge controls, debug and release runs"
+    status: implemented
+    fields:
+      environment: macOS arm64, rustc 1.100.0, debug and release builds, nice -n 19
+      executor: local
+      timestamp: 2026-12-18 20:16:34+00:00
+      version: f0cce4a + fix/393-deadline-tests-release
+    links:
+      - type: traces-to
+        target: TR-102
+
+  - id: VV-168
+    type: verification-verdict
+    title: "VER-102 pass after #393: the charges of the covered phases are checked without timing, and the timing tests keep their bounds"
+    status: implemented
+    fields:
+      evidence: "cargo test -p ordeal --locked --no-fail-fast, debug: 397 passed, 0 failed, in two consecutive runs at load 11 to 13 on 10 cores. Release build, deadline and charge tests: 5 of 5 runs passed. Controls: each of 43 clock charges in canon, dag, lowering, sliver, sat, solver and shared was disabled on its own and the count tests run; 12 were caught (canonicalization, DAG walk, derived-op rewrite, sliver elimination, SAT clause scan and load) and 31 were not, which issue #395 tracks. With every charge removed 23 tests fail. A reference timing stretched by 80 ms reproduces the CI failure on the old concat test (Unsat where Unknown was asserted). Not measured: which of the 31 the timing tests catch."
+      verdict: pass
+    links:
+      - type: result-of
+        target: VER-102
+      - type: part-of-execution
+        target: VE-090

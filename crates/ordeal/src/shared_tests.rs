@@ -11,6 +11,7 @@
 //! over the range) or a tree walk (astronomical) does.
 
 use crate::deadline::reads;
+use crate::deadline_tests::quietest;
 use crate::query::{SliverCheckResult, TermCheckResult};
 use crate::shared::{ArrayId, BoolId, BvId, DagError, TermDag};
 use crate::sliver::{ArrayTerm, ExtBoolTerm, ExtBvTerm, ExtOp};
@@ -860,23 +861,27 @@ fn a_sliver_dag_and_its_independent_tree_get_the_same_verdict() {
 /// extraction + lowering, measured here): it must answer `Unknown` within
 /// the deadline plus max(lowering / 2, 100 ms), having read the clock —
 /// the #375 bound, on the DAG path.
-fn assert_bounded(what: &str, lowering: Duration, call: impl FnOnce(u64) -> CheckResult) {
+fn assert_bounded(what: &str, lowering: Duration, mut call: impl FnMut(u64) -> CheckResult) {
     let t = (lowering.as_millis() as u64 / 4).max(1);
     let slack = (lowering / 2).max(Duration::from_millis(100));
     assert!(
         lowering > Duration::from_millis(t),
         "{what}: the lowering alone ({lowering:?}) must exceed the deadline ({t} ms)"
     );
-    let before = reads::count();
-    let start = Instant::now();
-    let result = call(t);
-    let took = start.elapsed();
-    assert!(
-        matches!(result, CheckResult::Unknown),
-        "{what}: an expired deadline must be Unknown, got {}",
-        kind(&result)
-    );
-    assert!(reads::count() > before, "{what}: the clock must be read");
+    // As `deadline_tests::assert_bounded`: the shortest of three runs, each
+    // Unknown unless it was decided within the deadline (#393).
+    let took = quietest(|| {
+        let before = reads::count();
+        let start = Instant::now();
+        let result = call(t);
+        let took = start.elapsed();
+        assert!(
+            matches!(result, CheckResult::Unknown) || took <= Duration::from_millis(t),
+            "{what}: decided {took:?} into a {t} ms deadline, must be Unknown: {}",
+            kind(&result)
+        );
+        assert!(reads::count() > before, "{what}: the clock must be read");
+    });
     let bound = Duration::from_millis(t) + slack;
     assert!(
         took <= bound,
@@ -900,19 +905,19 @@ fn a_short_deadline_bounds_a_dag_query() {
     let (_, xn) = poly_chain(&mut dag, 150, 32);
     let zero = dag.constant(0, 32);
     let root = dag.ne(xn, zero);
-    let start = Instant::now();
-    let s = Solver::from_dag(&dag, &[root]).expect("valid");
-    assert!(s.lower_clauses() > 500_000, "the query must be large");
-    let lowering = start.elapsed();
+    let lowering = quietest(|| {
+        let s = Solver::from_dag(&dag, &[root]).expect("valid");
+        assert!(s.lower_clauses() > 500_000, "the query must be large");
+    });
     assert_bounded("core DAG", lowering, |t| {
         Solver::check_dag_with_deadline(&dag, &[root], t)
     });
     // Sliver: the read-back chain at n = 800 (a side table of 640 800).
     let (dag, root) = read_back_unsat(800);
-    let start = Instant::now();
-    let s = Solver::from_dag(&dag, &[root]).expect("valid");
-    s.lower_clauses();
-    let lowering = start.elapsed();
+    let lowering = quietest(|| {
+        let s = Solver::from_dag(&dag, &[root]).expect("valid");
+        s.lower_clauses();
+    });
     assert_bounded("sliver DAG", lowering, |t| {
         Solver::check_dag_with_deadline(&dag, &[root], t)
     });
