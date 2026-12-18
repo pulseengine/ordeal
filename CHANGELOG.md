@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- CI and the release workflow run the wasm component checks on wasmtime
+  51.0.2 instead of 51.0.0, which is affected by RUSTSEC-2026-0691, -0692
+  and -0693. No ordeal crate, binary or component contains wasmtime; if you
+  run the components yourself, use a patched wasmtime (48.0.12, 50.0.5 or
+  51.0.2).
+
 ## [0.39.0] - 2026-12-17
 
 Two features for loom, which takes ordeal from crates.io: shared-term
