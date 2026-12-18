@@ -3938,11 +3938,11 @@ artifacts:
 
   - id: VV-168
     type: verification-verdict
-    title: "VER-102 pass after #393: the charges of the covered phases are checked without timing, and the timing tests keep their bounds"
+    title: "VER-102 fail after #393: the stated slack does not hold for large 64-bit multiplications at late deadlines (#394), which no deadline test covers"
     status: implemented
     fields:
       evidence: "cargo test -p ordeal --locked --no-fail-fast, debug: 397 passed, 0 failed, in two consecutive runs at load 11 to 13 on 10 cores. Release build, deadline and charge tests: 5 of 5 runs passed. Controls: each of 43 clock charges in canon, dag, lowering, sliver, sat, solver and shared was disabled on its own and the count tests run; 12 were caught (canonicalization, DAG walk, derived-op rewrite, sliver elimination, SAT clause scan and load) and 31 were not, which issue #395 tracks. With every charge removed 23 tests fail. A reference timing stretched by 80 ms reproduces the CI failure on the old concat test (Unsat where Unknown was asserted). Not measured: which of the 31 the timing tests catch."
-      verdict: pass
+      verdict: fail
     links:
       - type: result-of
         target: VER-102
