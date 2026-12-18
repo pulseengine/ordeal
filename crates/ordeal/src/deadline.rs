@@ -155,9 +155,83 @@ pub(crate) mod reads {
     }
 }
 
+/// CPU time of this thread (test builds only): the stopwatch of the deadline
+/// tests. Unlike wall time it does not advance while the thread is preempted,
+/// so a busy machine cannot fail them (#393). It cannot see waiting either;
+/// the bounded call takes no lock, sleeps nowhere and does no I/O.
+#[cfg(test)]
+pub(crate) mod cpu {
+    use std::time::Duration;
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    fn now() -> Duration {
+        use std::ffi::{c_int, c_long};
+
+        #[repr(C)]
+        struct Timespec {
+            sec: c_long,
+            nsec: c_long,
+        }
+        unsafe extern "C" {
+            fn clock_gettime(id: c_int, at: *mut Timespec) -> c_int;
+        }
+        // CLOCK_THREAD_CPUTIME_ID
+        const THREAD: c_int = if cfg!(target_os = "macos") { 16 } else { 3 };
+        const { assert!(size_of::<c_long>() == 8, "64-bit timespec only") };
+        let mut t = Timespec { sec: 0, nsec: 0 };
+        // SAFETY: `t` is a valid, writable timespec of the platform's layout
+        // (two 64-bit integers, asserted above) for the whole call.
+        let rc = unsafe { clock_gettime(THREAD, &mut t) };
+        assert_eq!(rc, 0, "no thread CPU clock");
+        Duration::new(t.sec as u64, t.nsec as u32)
+    }
+
+    /// Run `f` once; the CPU time it took, and its result.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    pub(crate) fn timed<R>(f: impl FnOnce() -> R) -> (Duration, R) {
+        let start = now();
+        let r = f();
+        (now() - start, r)
+    }
+
+    /// No thread CPU clock bound here: wall time.
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    pub(crate) fn timed<R>(f: impl FnOnce() -> R) -> (Duration, R) {
+        let start = std::time::Instant::now();
+        let r = f();
+        (start.elapsed(), r)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The stopwatch sees work and not waiting; a stopwatch that stood still
+    /// would pass every deadline test.
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn cpu_time_counts_work_and_not_waiting() {
+        let nap = Duration::from_millis(200);
+        let (slept, ()) = cpu::timed(|| std::thread::sleep(nap));
+        assert!(slept < nap / 4, "a {nap:?} sleep counted as {slept:?}");
+        let (spun, wall) = cpu::timed(|| {
+            let start = Instant::now();
+            let mut x = 1u64;
+            for i in 0..20_000_000u64 {
+                x = std::hint::black_box(x.wrapping_mul(i | 1));
+            }
+            start.elapsed()
+        });
+        assert!(
+            spun > Duration::from_millis(1),
+            "a busy loop counted as {spun:?}"
+        );
+        assert!(
+            spun <= wall + Duration::from_millis(5),
+            "{spun:?} CPU in {wall:?}"
+        );
+    }
     use std::time::Duration;
 
     #[test]

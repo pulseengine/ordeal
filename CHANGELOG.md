@@ -21,8 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them (#393): each phase must charge the work its input costs, and a
   deadline that has passed at any read stops the call at that read. These
   tests run in the required Test job and give the same answer on a busy
-  machine. The timing tests stay with the same bounds, but compare the
-  shortest of three runs, and accept a verdict reached within the deadline.
+  machine. The timing tests keep their bounds and their single run, but
+  measure the thread's CPU time instead of wall time, so being preempted no
+  longer fails them. CPU time cannot see waiting, such as memory swapping.
 
 ### Documentation
 

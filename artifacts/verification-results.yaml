@@ -3925,7 +3925,7 @@ artifacts:
 
   - id: VE-090
     type: verification-execution
-    title: "Deadline charges checked by counting clock reads (VER-102, #393): single-charge and all-charge controls, debug and release runs"
+    title: "Deadline tests in CPU time and clock charges by counting reads (VER-102, #393): planted overruns, paused process, debug and release runs"
     status: implemented
     fields:
       environment: macOS arm64, rustc 1.100.0, debug and release builds, nice -n 19
@@ -3941,7 +3941,7 @@ artifacts:
     title: "VER-102 fail after #393: the stated slack does not hold for large 64-bit multiplications at late deadlines (#394), which no deadline test covers"
     status: implemented
     fields:
-      evidence: "cargo test -p ordeal --locked --no-fail-fast, debug: 397 passed, 0 failed, in two consecutive runs at load 11 to 13 on 10 cores. Release build, deadline and charge tests: 5 of 5 runs passed. Controls: each of 43 clock charges in canon, dag, lowering, sliver, sat, solver and shared was disabled on its own and the count tests run; 12 were caught (canonicalization, DAG walk, derived-op rewrite, sliver elimination, SAT clause scan and load) and 31 were not, which issue #395 tracks. With every charge removed 23 tests fail. A reference timing stretched by 80 ms reproduces the CI failure on the old concat test (Unsat where Unknown was asserted). Not measured: which of the 31 the timing tests catch."
+      evidence: "Debug build, all 343 library tests passed at load 9. Release build, deadline and charge tests: 5 of 5 runs passed at load 10 to 12. The timing tests make one strict run each and measure CPU time. Controls, release, 14 timing tests, two rounds each: an overrun of 145 ms planted in the bounded run fails 8 and 10, one of 1 s fails 13 and 13; with the process paused 150 ms at a time (68 and 84 pauses, load 15 to 18) none fail. Count tests: each of 43 clock charges was disabled on its own; 12 were caught and 31 were not, which issue #395 tracks. Not run yet: CPU time on the Linux CI runners. Verdict fail because of #394: large 64-bit multiplications return seconds after the deadline, and none of these tests covers that."
       verdict: fail
     links:
       - type: result-of

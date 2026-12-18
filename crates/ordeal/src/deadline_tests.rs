@@ -10,7 +10,7 @@
 //! first looked at the clock: measured on the 50 × 50 store-chain query in
 //! a debug build, 1.63 s for a 100 ms deadline.
 
-use crate::deadline::{Clock, STRIDE, reads};
+use crate::deadline::{Clock, STRIDE, cpu, reads};
 use crate::sliver::{ArrayTerm, ExtBoolTerm, ExtBvTerm, ExtOp};
 use crate::solver::{CheckResult, Solver};
 use crate::term::{BoolTerm, BvTerm, Sort};
@@ -76,21 +76,6 @@ fn mul_chain(n: usize) -> Solver {
     s
 }
 
-/// The shortest of three timed runs of `f`, for the reference a test derives
-/// its deadline from and for the bounded run. Noise only ever adds time: a
-/// reference stretched by a preempted run gives a deadline the bounded call
-/// can meet, whose `Unsat` is then right and the test wrong (#393).
-pub(crate) fn quietest(mut f: impl FnMut()) -> Duration {
-    (0..3)
-        .map(|_| {
-            let start = Instant::now();
-            f();
-            start.elapsed()
-        })
-        .min()
-        .expect("three runs")
-}
-
 /// The deadline (a quarter of the measured lowering) and the stated slack
 /// (half of it, at least 100 ms against scheduler noise). The measured
 /// overrun is far below: see the CHANGELOG entry of #375.
@@ -100,28 +85,22 @@ fn deadline_and_slack(lowering: Duration) -> (u64, Duration) {
     (t, slack)
 }
 
-/// Run `call` under the deadline derived from `lowering`; it must answer
+/// Run `call` once under the deadline derived from `lowering`; it must answer
 /// `Unknown` within `t + slack` — and `lowering` (the lowering alone)
-/// exceeds `t`, so before #375 this could not hold.
-fn assert_bounded(what: &str, lowering: Duration, mut call: impl FnMut(u64) -> CheckResult) {
+/// exceeds `t`, so before #375 this could not hold. The deadline is wall
+/// time; what the call and the lowering take is CPU time (#393).
+fn assert_bounded(what: &str, lowering: Duration, call: impl FnOnce(u64) -> CheckResult) {
     let (t, slack) = deadline_and_slack(lowering);
     assert!(
         lowering > Duration::from_millis(t),
         "{what}: the lowering alone ({lowering:?}) must exceed the deadline ({t} ms)"
     );
-    // The shortest of three runs: one preempted run says nothing about the
-    // clock (#393). Every run must be Unknown unless it was decided within
-    // the deadline, which is then the right answer.
-    let took = quietest(|| {
-        let start = Instant::now();
-        let result = call(t);
-        let took = start.elapsed();
-        assert!(
-            matches!(result, CheckResult::Unknown) || took <= Duration::from_millis(t),
-            "{what}: decided {took:?} into a {t} ms deadline, must be Unknown: {result:?} \
-             (lowering alone {lowering:?})"
-        );
-    });
+    let (took, result) = cpu::timed(|| call(t));
+    assert!(
+        matches!(result, CheckResult::Unknown),
+        "{what}: an expired deadline must be Unknown, got {result:?} after {took:?} \
+         ({t} ms deadline, lowering alone {lowering:?})"
+    );
     let bound = Duration::from_millis(t) + slack;
     assert!(
         took <= bound,
@@ -137,7 +116,7 @@ fn assert_bounded(what: &str, lowering: Duration, mut call: impl FnMut(u64) -> C
 #[test]
 fn deadline_bounds_sliver_elimination_and_lowering() {
     let q = store_chain_query(50, 50);
-    let lowering = quietest(|| {
+    let (lowering, ()) = cpu::timed(|| {
         let solver = Solver::from_sliver(&q).expect("in the sliver");
         assert!(
             solver.lower_clauses() > 1_000_000,
@@ -156,7 +135,8 @@ fn deadline_bounds_sliver_elimination_and_lowering() {
 #[test]
 fn deadline_bounds_core_lowering() {
     let s = mul_chain(40);
-    let lowering = quietest(|| assert!(s.lower_clauses() > 100_000, "the query must be large"));
+    let (lowering, ()) =
+        cpu::timed(|| assert!(s.lower_clauses() > 100_000, "the query must be large"));
     assert_bounded("mul chain 40", lowering, |t| s.check_with_deadline(t));
 }
 
@@ -299,7 +279,7 @@ fn sized<I>(
     let mut n = n0;
     for _ in 0..12 {
         let input = make(n);
-        let took = quietest(|| unbounded(&input));
+        let (took, ()) = cpu::timed(|| unbounded(&input));
         if took >= floor {
             return (input, took);
         }
@@ -313,18 +293,14 @@ fn sized<I>(
 /// within one clock stride of the deadline (the rest of the margin absorbs
 /// scheduler noise under a parallel test run), and without its charge it
 /// runs to the end.
-fn assert_phase_bounded(what: &str, unbounded: Duration, mut run: impl FnMut(Clock) -> bool) {
+fn assert_phase_bounded(what: &str, unbounded: Duration, run: impl FnOnce(Clock) -> bool) {
     let deadline = unbounded / 4;
     let bound = unbounded * 3 / 5;
-    // Every run must stop; the shortest of three is compared, since one
-    // preempted run says nothing about the clock (#393). A missing charge
-    // is caught by the `*_is_charged` tests, which time nothing.
-    let took = quietest(|| {
-        assert!(
-            run(Clock::until(Instant::now() + deadline)),
-            "{what}: a deadline at {deadline:?} (unbounded {unbounded:?}) must stop the phase"
-        );
-    });
+    let (took, expired) = cpu::timed(|| run(Clock::until(Instant::now() + deadline)));
+    assert!(
+        expired,
+        "{what}: a deadline at {deadline:?} (unbounded {unbounded:?}) must stop the phase"
+    );
     assert!(
         took <= bound,
         "{what}: the phase took {took:?} under a {deadline:?} deadline (bound {bound:?}; \
@@ -416,7 +392,7 @@ fn size_bv(t: &BvTerm) -> usize {
 fn probe_387(what: &str, nodes: usize, op: fn(Box<BvTerm>, Box<BvTerm>) -> BvTerm) {
     let q = one_assertion(nodes, op);
     assert_eq!(size_bool(&q), nodes, "{what}: the probe's node count");
-    let canonicalization = quietest(|| drop(crate::canon::canonicalize_bool(&q)));
+    let (canonicalization, ()) = cpu::timed(|| drop(crate::canon::canonicalize_bool(&q)));
     let mut s = Solver::new();
     s.assert(q);
     assert_bounded(what, canonicalization, |t| s.check_with_deadline(t));
@@ -469,7 +445,7 @@ fn deadline_bounds_canonicalization_of_one_concat_chain() {
         // of the whole lowering, which the term-DAG walk now dominates.
         let mut s = Solver::new();
         s.assert(q);
-        let lowering = quietest(|| assert!(s.lower_clauses() > 0, "the query lowers"));
+        let (lowering, ()) = cpu::timed(|| assert!(s.lower_clauses() > 0, "the query lowers"));
         assert_bounded("concat chain, 4096 nodes", lowering, |t| {
             s.check_with_deadline(t)
         });
@@ -721,10 +697,9 @@ fn deadline_bounds_the_sat_clause_load() {
     });
     let deadline = unbounded / 4;
     let bound = unbounded * 3 / 5;
-    let took = quietest(|| {
-        let r = SatSolver::new().solve_with_deadline(&f, Instant::now() + deadline);
-        assert!(r.is_none(), "sat load: the deadline must stop the solve");
-    });
+    let (took, r) =
+        cpu::timed(|| SatSolver::new().solve_with_deadline(&f, Instant::now() + deadline));
+    assert!(r.is_none(), "sat load: the deadline must stop the solve");
     assert!(
         took <= bound,
         "sat load: took {took:?} under a {deadline:?} deadline (bound {bound:?}; unbounded {unbounded:?})"
@@ -756,9 +731,8 @@ fn deadline_bounds_the_sat_clause_scan() {
     );
     let mut took = Duration::MAX;
     for _ in 0..3 {
-        let start = Instant::now();
-        let r = SatSolver::new().solve_with_deadline(&f, start);
-        took = took.min(start.elapsed());
+        let (t, r) = cpu::timed(|| SatSolver::new().solve_with_deadline(&f, Instant::now()));
+        took = took.min(t);
         assert!(
             r.is_none(),
             "sat scan: a passed deadline must stop the solve"
@@ -772,8 +746,8 @@ fn deadline_bounds_the_sat_clause_scan() {
 
 // ── #393: the same charges, checked without timing ─────────────────────
 //
-// The tests above compare wall-clock times, so a busy machine can fail them
-// and a generous bound can hide a missing charge. These count clock reads:
+// The tests above compare times, and a generous bound can hide a missing
+// charge. These count clock reads:
 // a phase must charge at least the work its input is known to cost, and a
 // deadline passed at any read must stop it at that read.
 
