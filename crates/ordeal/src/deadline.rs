@@ -87,8 +87,16 @@ impl Clock {
             return Ok(());
         }
         self.pending = 0;
+        Self::read(at)
+    }
+
+    /// One read of the system clock against the deadline `at`.
+    #[inline]
+    fn read(at: Instant) -> Result<(), Expired> {
         #[cfg(test)]
-        reads::bump();
+        if reads::bump() {
+            return Err(Expired);
+        }
         if Instant::now() >= at {
             Err(Expired)
         } else {
@@ -109,28 +117,36 @@ impl Clock {
         let Some(at) = self.at else {
             return Ok(());
         };
-        #[cfg(test)]
-        reads::bump();
-        if Instant::now() >= at {
-            Err(Expired)
-        } else {
-            Ok(())
-        }
+        Self::read(at)
     }
 }
 
-/// How many times this thread read the clock (test builds only): the
-/// non-vacuity check that a bounded test really ran the clocked phases.
+/// How many times this thread read the clock, and a forced expiry at a
+/// chosen read (test builds only). Counting reads checks the charges
+/// without timing anything, so it gives the same answer on any machine
+/// (#393).
 #[cfg(test)]
 pub(crate) mod reads {
     use std::cell::Cell;
 
     thread_local! {
         static READS: Cell<u64> = const { Cell::new(0) };
+        static EXPIRE_AT: Cell<Option<u64>> = const { Cell::new(None) };
     }
 
-    pub(super) fn bump() {
+    /// Count one read; `true` when this read is forced to find the deadline
+    /// passed.
+    pub(super) fn bump() -> bool {
         READS.with(|c| c.set(c.get() + 1));
+        EXPIRE_AT.with(|e| e.get().is_some_and(|at| READS.with(|c| c.get()) >= at))
+    }
+
+    /// Run `f` with the deadline passed from its `k`-th clock read on.
+    pub(crate) fn expiring_at<R>(k: u64, f: impl FnOnce() -> R) -> R {
+        EXPIRE_AT.with(|e| e.set(Some(count() + k)));
+        let r = f();
+        EXPIRE_AT.with(|e| e.set(None));
+        r
     }
 
     /// Clock reads on this thread so far.

@@ -15,6 +15,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run the components yourself, use a patched wasmtime (48.0.12, 50.0.5 or
   51.0.2).
 
+### Tests
+
+- The deadline charges are checked by counting clock reads instead of timing
+  them (#393): each phase must charge the work its input costs, and a
+  deadline that has passed at any read stops the call at that read. These
+  tests run in the required Test job and give the same answer on a busy
+  machine. The timing tests stay with the same bounds, but compare the
+  shortest of three runs, and accept a verdict reached within the deadline.
+
+### Documentation
+
+- `Solver::check_with_deadline` states the measured overrun on large
+  multiplications: up to 145 ms on 64-bit chains, because a call into the
+  trusted kernel cannot be interrupted (#394).
+
 ## [0.39.0] - 2026-12-17
 
 Two features for loom, which takes ordeal from crates.io: shared-term
