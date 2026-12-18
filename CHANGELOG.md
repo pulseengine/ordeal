@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   run the components yourself, use a patched wasmtime (48.0.12, 50.0.5 or
   51.0.2).
 
+### Fixed
+
+- The release gate refuses a release whose notes are incomplete, before
+  anything is built: the falsification statement must have text, and every
+  artifact the notes list must be verified. v0.38.2 and v0.39.0 were
+  published with an empty falsification section, and v0.39.0 listed five
+  artifacts that were not yet verified. `scripts/verify_release.sh` applies
+  the same check to the published notes.
+
 ## [0.39.0] - 2026-12-17
 
 Two features for loom, which takes ordeal from crates.io: shared-term

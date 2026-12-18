@@ -28,6 +28,7 @@
 # >= 46.0.0 and its absence is a FAIL naming what is needed, before that a SKIP). The darwin-arm64 execution checks run
 # only on an arm64 mac; elsewhere they are reported as SKIP.
 set -uo pipefail
+HERE="$(cd "$(dirname "$0")" && pwd)"
 TAG="${1:?usage: $0 vX.Y.Z}"; BARE="${TAG#v}"; REPO=pulseengine/ordeal
 # wsc: the pinned varve layer's binary first, resolved here, before the cd,
 # because `varve` resolves the pin from the working directory. A `wsc` on
@@ -150,7 +151,8 @@ PY
 # 5. release body composed from tag annotation + rivet note
 gh release view "$TAG" --repo "$REPO" --json body -q .body > body.md
 grep -q "## Falsification statement" body.md && grep -q "Release note (rivet, from the trace)" body.md && grep -q "## Functionalities provided" body.md && grep -q "Not covered by this note" body.md && ok "release body: falsification + rivet note sections present" || bad "release body composition"
-grep -qE "\`(TR|VER)-[0-9]{3}\` \(verified\)" body.md && ok "release body lists the release's verified artifacts (from the trace): $(grep -oE '\`TR-[0-9]{3}\`' body.md | tr -d '\`' | sort -u | tr '\n' ' ')" || bad "body lacks in-scope artifacts"
+NOTES_CHECK="$(bash "$HERE/check_release_notes.sh" body.md 2>&1)" && ok "release notes complete" || bad "release notes incomplete"
+printf '%s\n' "$NOTES_CHECK" | sed 's/^/     /'
 
 # 6. crates.io
 CRATES="ordeal ordeal-lrat"

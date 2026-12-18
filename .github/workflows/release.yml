@@ -113,6 +113,22 @@ jobs:
           rivet validate
           rivet release status "$VERSION"
 
+      # v0.38.2 and v0.39.0 were published with an empty falsification
+      # section, and v0.39.0 with five unverified artifacts in its notes. Compose
+      # the body here, before anything is built, and refuse both.
+      - name: Release gate — release notes are complete
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${INPUT_TAG:-${GITHUB_REF#refs/tags/}}"
+          # actions/checkout can leave a pushed tag pointing at its commit;
+          # the annotation is on the tag object.
+          git fetch -q --force origin "refs/tags/${VERSION}:refs/tags/${VERSION}"
+          bash scripts/check_release_notes.sh --self-test
+          bash scripts/compose_release_body.sh "$VERSION" > /tmp/release-body.md
+          bash scripts/check_release_notes.sh /tmp/release-body.md
+
   # ── Cross-platform binary builds ──────────────────────────────────────
   # The `ordeal` bin builds with the default feature set (no `oracle`/Z3):
   # z3-sys vendors and compiles Z3 from source, needs network + a large C++
@@ -633,26 +649,10 @@ jobs:
         run: |
           set -euo pipefail
           VERSION="${INPUT_TAG:-${GITHUB_REF#refs/tags/}}"
-          PREV=$(git describe --tags --abbrev=0 "${VERSION}^" 2>/dev/null || true)
-          {
-            echo "## Falsification statement"
-            echo
-            # The annotated tag's message, minus its subject line.
-            git tag -l --format='%(contents:body)' "$VERSION" | sed '/^$/N;/^\n$/D'
-            echo
-            echo "## Release note (rivet, from the trace)"
-            echo
-            if [ -n "$PREV" ]; then
-              rivet release notes "$VERSION" --format markdown --since "$PREV" | sed '1{/^# /d;}'
-            else
-              rivet release notes "$VERSION" --format markdown | sed '1{/^# /d;}'
-            fi
-            echo
-            echo "## Prose"
-            echo
-            echo "See [CHANGELOG.md](https://github.com/${GITHUB_REPOSITORY}/blob/${VERSION}/CHANGELOG.md) for the narrative of this release."
-          } > /tmp/release-body.md
+          git fetch -q --force origin "refs/tags/${VERSION}:refs/tags/${VERSION}"
+          bash scripts/compose_release_body.sh "$VERSION" > /tmp/release-body.md
           echo "::group::release body"; cat /tmp/release-body.md; echo "::endgroup::"
+          bash scripts/check_release_notes.sh /tmp/release-body.md
 
       - name: Create or update GitHub Release
         env:

@@ -248,6 +248,10 @@ jobs:
           done
       - name: VEX generator self-test
         run: python3 scripts/vex.py self-test
+      # The release gate's notes check must refuse an empty falsification
+      # section and an unverified artifact (v0.38.2, v0.39.0).
+      - name: Release notes check self-test
+        run: bash scripts/check_release_notes.sh --self-test
       - name: Build twice, compare bit-for-bit
         run: |
           cargo build --release --target-dir target-a
