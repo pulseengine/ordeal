@@ -25,11 +25,14 @@ set -uo pipefail
 
 TRUSTED_RE='^"?lean/(Challenge/|comparator/|CnfSpec\.lean$|EchoSpec\.lean$)'
 
+# Paths are printed in a plain character set; anything else becomes "?".
+plain() { LC_ALL=C tr -c 'A-Za-z0-9._/ \n-' '?'; }
+
 flag() { # stdin: changed paths; $1: reviewed (true|false). Exit 0 ok, 1 flagged.
   local hits
   hits=$(grep -E "$TRUSTED_RE" || true)
   if [ -z "$hits" ]; then echo "no trusted-statement file changed"; return 0; fi
-  echo "trusted-statement files changed:"; echo "$hits" | sed 's/^/  /'
+  echo "trusted-statement files changed:"; printf '%s\n' "$hits" | plain | sed 's/^/  /'
   if [ "$1" = true ]; then echo "label challenge-reviewed present: accepted"; return 0; fi
   echo "::error::this PR changes what ordeal claims to have proven; the owner must review it and add the 'challenge-reviewed' label"
   return 1
@@ -37,8 +40,7 @@ flag() { # stdin: changed paths; $1: reviewed (true|false). Exit 0 ok, 1 flagged
 
 # --no-renames: with rename detection a moved file is listed only under its new
 # path, so moving a watched file away would go unseen. Not -z: git's quoting
-# keeps one path per line and escapes control characters, which must not reach
-# the CI log raw. The pattern therefore allows a leading quote.
+# keeps one path per line. The pattern therefore allows a leading quote.
 changed_paths() { # $1 BASE, $2 HEAD: files the branch changed since the merge base
   git diff --no-renames --name-only "$1...$2"
 }
@@ -56,7 +58,7 @@ git_self_test() {
   g checkout -q real && echo x > "$d/lean/Challenge/X.lean" && g add -A && g commit -qm trusted &&
   g checkout -q moved && g mv lean/Challenge/M.lean old/M.lean && g commit -qm moved-out &&
   g checkout -q quoted && echo x > "$d/lean/Challenge/é.lean" && g add -A && g commit -qm quoted &&
-  g checkout -q control && echo x > "$d/lean/Challenge/n"$'\n'"::warning::n" && echo x > "$d/lean/Challenge/r"$'\r'"::warning::r" && g add -A && g commit -qm control &&
+  g checkout -q control && echo x > "$d/lean/Challenge/n"$'\n'"::warning::n" && echo x > "$d/lean/Challenge/r"$'\r'"::warning::r" && echo x > "$d/lean/Challenge/c##[command]c" && g add -A && g commit -qm control &&
   g checkout -q split && mkdir -p "$d/old/a"$'\n'"lean/Challenge" && echo x > "$d/old/a"$'\n'"lean/Challenge/b" && g add -A && g commit -qm split || { echo "self-test FAIL: fixture"; rm -rf "$d"; return 1; }
   (cd "$d" && changed_paths main stale | flag false) >/dev/null
   [ $? -eq 0 ] || { echo "self-test FAIL: stale branch flagged for a base-side lean/comparator change"; rc=1; }
@@ -67,8 +69,8 @@ git_self_test() {
   (cd "$d" && changed_paths main quoted | flag false) >/dev/null
   [ $? -eq 1 ] || { echo "self-test FAIL: non-ASCII trusted path not flagged"; rc=1; }
   out=$(cd "$d" && changed_paths main control | flag false)
-  [ $? -eq 1 ] && [ "$(printf '%s\n' "$out" | grep -c '^  "lean/Challenge/[nr]\\[nr]::warning::[nr]"$')" = 2 ] && [ "$(printf '%s\n' "$out" | tr -d '\r')" = "$out" ] ||
-    { echo "self-test FAIL: a line break or carriage return in a path is not printed escaped"; rc=1; }
+  [ $? -eq 1 ] && [ "$(printf '%s\n' "$out" | LC_ALL=C grep -cE '^  [A-Za-z0-9._/ ?-]+$')" = 3 ] && [ "$(printf '%s\n' "$out" | wc -l | tr -d ' ')" = 5 ] ||
+    { echo "self-test FAIL: a listed path is not printed in the plain character set"; rc=1; }
   (cd "$d" && changed_paths main split | flag false) >/dev/null
   [ $? -eq 0 ] || { echo "self-test FAIL: one path with a line break was read as two"; rc=1; }
   [ "$(cd "$d" && git -c diff.renames=true diff --name-only main...moved)" = old/M.lean ] ||
