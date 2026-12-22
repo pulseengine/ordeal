@@ -2511,3 +2511,43 @@ artifacts:
         target: SEAM-LOOM-ORDEAL-001
       - type: derives-from
         target: SYS-006
+
+  - id: TR-105
+    type: sw-req
+    title: A check deadline also holds while a trusted-kernel pass is running
+    status: draft
+    release: v0.40.0
+    description: "check_with_deadline and check_sliver_with_deadline read the clock before each trusted-kernel pass (encode, compact, tseitin, the re-check of a verdict), but a pass that has started runs to the end. On a 2560-node 64-bit multiply chain, deadlines of 5.8 to 7.7 s were overrun by 1.9 to 4.6 s in every run, and no upper bound is known (issue #394). Requirement: a call returns within its deadline plus a stated slack also when the time runs out inside a kernel pass; the result is then Unknown. The verified kernel stays unchanged, or its Lean proofs carry over to the change. loom is told when this ships (pulseengine/loom#313). Issue #394."
+    tags: [deadline, liveness, kernel, loom]
+    fields:
+      effect: behaviour
+      priority: should
+      req-type: functional
+      verification-criteria: "A test with a 64-bit multiplication chain and a late deadline fails on v0.39.0 and passes after the change: it returns Unknown within the deadline plus the stated slack; a deadline swept across the call never gives a wrong or unchecked verdict; a generous deadline gives the same certified verdict as no deadline; the Lean build is green."
+    links:
+      - type: derives-from
+        target: SYS-006
+      - type: allocated-to
+        target: ARC-001
+
+      - type: traces-to
+        target: TR-102
+  - id: TR-106
+    type: sw-req
+    title: A deadline test that fails in a release build fails a required CI job
+    status: draft
+    release: v0.40.0
+    description: "The deadline tests of TR-102 failed in 3 of 8 release-build CI runs, and the only job that runs them in release is continue-on-error, so CI reported success (issue #393). Requirement: the tests measure what the call itself used, so load on the machine does not decide the result, and a red deadline test in a release build blocks the merge. No bound and no job is loosened for it. Issue #393."
+    tags: [deadline, ci, test]
+    fields:
+      effect: confidence
+      priority: should
+      req-type: constraint
+      verification-criteria: The deadline tests run in release in a job that is required for merging; a planted removed clock charge turns each test and that job red; repeated runs on the CI runners without a plant are green.
+    links:
+      - type: derives-from
+        target: SYS-006
+      - type: allocated-to
+        target: ARC-001
+      - type: traces-to
+        target: TR-102
