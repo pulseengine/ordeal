@@ -19,7 +19,8 @@ set -uo pipefail
 
 [ -d comparator ] && [ -d Challenge ] || { echo "run from lean/" >&2; exit 2; }
 fail=0
-err() { echo "::error::$1"; fail=1; }
+# Messages name files; print them in a plain character set.
+err() { printf '::error::%s\n' "$(printf '%s' "$1" | LC_ALL=C tr -c "A-Za-z0-9._/ ,:'-" '?')"; fail=1; }
 
 # Comparator's config is flat JSON; read one field with jq.
 command -v jq >/dev/null || { echo "jq is required" >&2; exit 2; }
