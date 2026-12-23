@@ -65,10 +65,12 @@ pub enum VerusError {
     /// caller is pointed at a prelude dump (`root.smt2`) or an ordinary
     /// query, whose full encoding is quantified and outside the fragment.
     NotBitVector,
-    /// The spin-off marker is present but the bit-blast block is not, so the
-    /// file's shape is not the one this reader was built against.
+    /// The spin-off marker is present, but the log does not hold exactly one
+    /// bit-blast block: none, so the file's shape is not the one this reader
+    /// was built against, or several, so it holds more than one obligation.
     NoBitBlastBlock,
-    /// The block never reaches a `(check-sat)`.
+    /// The log does not hold exactly one `(check-sat)` that ends the block:
+    /// none, or several, so it holds more than one obligation.
     NoCheckSat,
 }
 
@@ -83,9 +85,14 @@ impl fmt::Display for VerusError {
             ),
             VerusError::NoBitBlastBlock => write!(
                 f,
-                "bitvector query has no `{BITBLAST_MARKER}` block — unexpected Verus log shape"
+                "bitvector query does not have exactly one `{BITBLAST_MARKER}` block: \
+                 unexpected Verus log shape, or more than one obligation in one log"
             ),
-            VerusError::NoCheckSat => write!(f, "bitvector block has no `(check-sat)`"),
+            VerusError::NoCheckSat => write!(
+                f,
+                "bitvector block does not have exactly one `(check-sat)`: \
+                 none, or more than one obligation in one log"
+            ),
         }
     }
 }
@@ -108,17 +115,36 @@ pub struct BvObligation {
 /// spun off for bitvector reasoning — this reader never *assumes* a log is
 /// QF_BV, because the surrounding Verus encoding is quantified and would be
 /// silently wrong to treat as the fragment.
+///
+/// A log with more than one bit-blast block is refused with
+/// [`VerusError::NoBitBlastBlock`], and one with more than one `(check-sat)`
+/// with [`VerusError::NoCheckSat`]: one result cannot speak for several
+/// obligations, and Verus writes one file per obligation.
 pub fn extract(log: &str) -> Result<BvObligation, VerusError> {
     if !log.contains(BITVECTOR_MARKER) {
         return Err(VerusError::NotBitVector);
     }
     let lines: Vec<&str> = log.lines().collect();
 
-    // The bit-blast block is the LAST such marker: Verus emits the prelude
-    // first, then reconfigures Z3 immediately before the goal.
+    let count = |needle: &str| {
+        lines
+            .iter()
+            .filter(|l| !l.trim_start().starts_with(';'))
+            .map(|l| l.matches(needle).count())
+            .sum::<usize>()
+    };
+    if count(BITBLAST_MARKER) > 1 {
+        return Err(VerusError::NoBitBlastBlock);
+    }
+    if count("(check-sat") > 1 {
+        return Err(VerusError::NoCheckSat);
+    }
+
+    // Verus emits the prelude first, then reconfigures Z3 immediately before
+    // the goal.
     let start = lines
         .iter()
-        .rposition(|l| l.contains(BITBLAST_MARKER))
+        .position(|l| l.contains(BITBLAST_MARKER))
         .ok_or(VerusError::NoBitBlastBlock)?;
     let end = lines[start..]
         .iter()

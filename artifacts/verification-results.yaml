@@ -3922,3 +3922,29 @@ artifacts:
         target: VER-102
       - type: part-of-execution
         target: VE-089
+
+  - id: VE-091
+    type: verification-execution
+    title: "Joined-log run (VER-105): cli_verus_multi, the verus unit tests and the full workspace suite on the v0.39.1 tree"
+    status: implemented
+    fields:
+      environment: macOS arm64, rustc 1.100.0, nice -n 19
+      executor: local
+      timestamp: 2026-12-23 08:17:00+00:00
+      version: fa270e1 + version bump 0.39.1
+    links:
+      - type: traces-to
+        target: TR-107
+
+  - id: VV-169
+    type: verification-verdict
+    title: "VER-105 pass: a log with more than one obligation is refused, one obligation is decided as before"
+    status: implemented
+    fields:
+      evidence: "cli_verus_multi: 2 passed; verus unit tests: 8 passed; cargo test --locked --workspace --no-fail-fast: 468 passed, 0 failed, 8 ignored; the refusal test failed before the fix"
+      verdict: pass
+    links:
+      - type: result-of
+        target: VER-105
+      - type: part-of-execution
+        target: VE-091

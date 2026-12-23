@@ -2511,3 +2511,21 @@ artifacts:
         target: SEAM-LOOM-ORDEAL-001
       - type: derives-from
         target: SYS-006
+
+  - id: TR-107
+    type: sw-req
+    title: ordeal verus refuses a log that holds more than one obligation
+    status: verified
+    release: v0.39.1
+    description: "ordeal verus and verus::extract read only one obligation in a log, from v0.12.0 to v0.39.0. In a log with several, an obligation that is false was not reported. Requirement: a log with more than one by(bit_vector) obligation is refused with an error that says so, ordeal verus counts it as failed and exits 1, and a log with exactly one is decided as before. No VerusError value is added, so the enum stays compatible in a patch release."
+    tags: [verus, front-end, soundness, release-goal]
+    fields:
+      effect: behaviour
+      priority: must
+      req-type: functional
+      verification-criteria: "cli_verus_multi passes: two obligations in either order and two check-sats under one marker are refused with exit code 1; a single false obligation exits 1 and a single true one exits 0; the verus unit tests over gale's fixtures still pass."
+    links:
+      - type: derives-from
+        target: SYS-006
+      - type: allocated-to
+        target: ARC-001
