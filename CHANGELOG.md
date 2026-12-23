@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.39.1] - 2026-12-23
+
+**Check results that came from joined Verus logs again: `ordeal verus` read
+only one obligation in a log and could report success although another one
+was false.** All versions from v0.12.0 to v0.39.0 are affected. Verus
+0.2026.02.15 writes one file per obligation, so only logs that somebody
+joined can hold more than one. The rest of this release is CI only. The
+crates' API is unchanged.
+
+Falsification: this release is wrong if `ordeal verus` exits 0 for a file
+that holds a by(bit_vector) obligation that is false, or if it refuses a
+log that Verus wrote with a single obligation.
+
 ### Fixed
 
 - Check results that came from joined Verus logs again: `ordeal verus` and
@@ -2801,7 +2814,8 @@ Z3 on the same query.
   - Minimal CLI printing the version and roadmap status notice.
   - Documentation: README, ARCHITECTURE, ROADMAP, AGENTS, CLAUDE.
 
-[Unreleased]: https://github.com/pulseengine/ordeal/compare/v0.39.0...HEAD
+[Unreleased]: https://github.com/pulseengine/ordeal/compare/v0.39.1...HEAD
+[0.39.1]: https://github.com/pulseengine/ordeal/releases/tag/v0.39.1
 [0.39.0]: https://github.com/pulseengine/ordeal/releases/tag/v0.39.0
 [0.38.2]: https://github.com/pulseengine/ordeal/releases/tag/v0.38.2
 [0.38.1]: https://github.com/pulseengine/ordeal/releases/tag/v0.38.1

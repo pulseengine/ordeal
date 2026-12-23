@@ -1632,13 +1632,13 @@
         "bzlTransitiveDigest": "Fz8XX//e0xhkf8iOYXaLeNcLI/WcIVu/mEpVK8pLcwA=",
         "usagesDigest": "/SFnGA82AMxsgRA95+bS1b3mlAsMij/z/GwyNK83xqg=",
         "recordedFileInputs": {
-          "@@//crates/ordeal/Cargo.toml": "1dec0ddc690e84252de6616b1b5540ad8390873c5a3581d4dc5a0c6a5d26a06d",
-          "@@//Cargo.toml": "5834907701fc3dc8c4804c76d8b1fcce759c2e540c9dbb0f8507ebabea8bc30d",
-          "@@//Cargo.lock": "9f8d60ccd7f1fde55a1597c4becdbdf19998e6e91c270ba583d56b9998f6366c",
+          "@@//crates/ordeal/Cargo.toml": "6e6b22c9d7715e33c9d6b443083ef18d9948697c601fdc2e462b2c8edc4d3b20",
+          "@@//Cargo.toml": "0038ddea87be94ed69c30a7a10e7749c34f25c4deb34d297a74f98d292632a67",
+          "@@//Cargo.lock": "c447a4fd900a13c8a3974ab411a54c59c6199067a8d66331b35678eedc608d05",
           "@@//crates/ordeal-lrat/Cargo.toml": "cfc303233cd01965a78761982c28204a6fad4b2d85054660828cd27b8502aa01",
-          "@@//crates/ordeal-recheck/Cargo.toml": "674f1b7a4b36c0207cbf1831eefd36b6e9c10050ebcfd460fd6713ab6d788631",
+          "@@//crates/ordeal-recheck/Cargo.toml": "bb2084fe33def00b1d3e3eb650ff12aa830fcea681cc41cb4ba6f4a3db4673ef",
           "@@//MODULE.bazel": "1508cbdfeb4aa534f9b1d967a27ea1135838b1cc7b60b2341af7175ad75146fc",
-          "@@//crates/ordeal-cert/Cargo.toml": "73de6d029518b993835ae18774d2e28b8ced93f469c1398e8b1c4d7951f6e2a4",
+          "@@//crates/ordeal-cert/Cargo.toml": "6f60800d3539b53909b1043f8a9c54aaf2f9ceb3ad5fb947dced33d0b10debc3",
           "@@rules_rust~~rust_host_tools~rust_host_tools//rust_host_tools": "ENOENT"
         },
         "recordedDirentsInputs": {},

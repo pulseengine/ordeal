@@ -1,4 +1,5 @@
 // rivet: verifies VER-022
+// rivet: verifies VER-105
 //! `ordeal verus` on a log that holds more than one obligation (TR-023).
 //!
 //! The pinned Verus writes one file per obligation. A log with two must be

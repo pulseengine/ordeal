@@ -1997,3 +1997,17 @@ artifacts:
     links:
       - type: verifies
         target: TR-103
+
+  - id: VER-105
+    type: sw-verification
+    title: A log with more than one obligation is refused; one obligation is decided as before (TR-107)
+    status: verified
+    release: v0.39.1
+    tags: [verus, front-end, negative-control]
+    fields:
+      coverage: two obligations in either order, two check-sats under one marker, each obligation alone as control, gale's pinned fixtures through the unit tests
+      method: automated-test
+      steps: "run: cargo test -p ordeal --test cli_verus_multi; cargo test -p ordeal --lib -- verus::"
+    links:
+      - type: verifies
+        target: TR-107
