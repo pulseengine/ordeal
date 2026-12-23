@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Check results that came from joined Verus logs again: `ordeal verus` and
+  `verus::extract` read only one obligation in a log, so a false one
+  next to it was not reported (since v0.12.0). A log with more than one
+  obligation is now refused, with exit code 1. Verus 0.2026.02.15 writes one
+  file per obligation; its logs are read as before.
+
 ### Security
 
 - CI and the release workflow run the wasm component checks on wasmtime
