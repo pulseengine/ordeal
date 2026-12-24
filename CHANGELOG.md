@@ -62,8 +62,10 @@ a different list of commands than the standard's rules for words give.
   `get-value` and `exit` with arguments SMT-LIB does not give them. They were
   read past, and Z3 reads some of them differently: `#|` starts a comment
   there, and arguments of `check-sat` are assumptions.
-- `ordeal verus` says that a counterexample is one of the bit-vector block.
-  Assertions of the log before the block are not used, as before.
+- `ordeal verus` refuses a log whose prelude gives a name of the bit-vector
+  block another meaning, and prints "obligation NOT proved (its bit-vector
+  block has a counterexample)" instead of "does NOT hold": assertions of the
+  log before the block are not used, as before.
 
 ## [0.39.1] - 2026-12-23
 

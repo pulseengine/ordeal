@@ -348,8 +348,7 @@ fn has_smt_shape(cmd: &str, len: usize, arg: Option<&str>) -> bool {
         "check-sat" | "get-model" | "exit" => len == 1,
         "set-logic" | "get-value" => len == 2,
         "get-info" => len == 2 && keyword,
-        "set-info" => (2..=3).contains(&len) && keyword,
-        "set-option" => len == 3 && keyword,
+        "set-info" | "set-option" => (2..=3).contains(&len) && keyword,
         _ => true,
     }
 }
@@ -585,6 +584,33 @@ pub(crate) fn layout(src: &str) -> Result<Layout, SmtError> {
         return Err(SmtError::Parse("unclosed '('".into()));
     }
     Ok(out)
+}
+
+/// The operators the reader takes with an index, `((_ zero_extend 8) x)`.
+/// Z3 lets a script give these names another meaning.
+pub(crate) const INDEXED_OPERATORS: &[&str] = &[
+    "extract",
+    "zero_extend",
+    "sign_extend",
+    "rotate_left",
+    "rotate_right",
+    "repeat",
+];
+
+/// The names a `declare-…` or `define-…` command may introduce, without the
+/// bars of a quoted one. For the commands that introduce several, that is
+/// every word in them: too many, never too few.
+pub(crate) fn introduced_names(command: &str) -> Result<Vec<String>, SmtError> {
+    let mut words = tokenize(command)?.into_iter().filter_map(|t| match t {
+        Tok::Atom(w) | Tok::Quoted(w) => Some(w),
+        Tok::Open | Tok::Close => None,
+    });
+    let head = words.next().unwrap_or_default();
+    Ok(match head.as_str() {
+        "declare-datatype" | "declare-datatypes" | "define-funs-rec" => words.collect(),
+        h if h.starts_with("declare-") || h.starts_with("define-") => words.take(1).collect(),
+        _ => Vec::new(),
+    })
 }
 
 /// Parse a whole token stream into the sequence of top-level s-expressions
@@ -2420,7 +2446,7 @@ mod tests {
             "(set-info)(check-sat)",
             "(set-info a b)(check-sat)",
             "(set-info :a b (assert false))(check-sat)",
-            "(set-option :a)(check-sat)",
+            "(set-option)(check-sat)",
             "(set-logic QF_BV QF_BV)(check-sat)",
             "(check-sat)(get-model a)",
             "(check-sat)(exit 0)",

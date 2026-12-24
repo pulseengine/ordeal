@@ -47,8 +47,10 @@
 //! A mis-slice can therefore lose a proof (reporting `Sat`/`Unknown`, which a
 //! caller must treat conservatively) but can never manufacture one. Any symbol
 //! the goal needs but the slice dropped surfaces as an undeclared-symbol parse
-//! error rather than a silently different problem.
+//! error rather than a silently different problem, and a log whose dropped part
+//! gives a name of the block another meaning is refused.
 
+use crate::smtlib::{INDEXED_OPERATORS, introduced_names, layout};
 use std::fmt;
 
 /// Verus's own marker for a query it split out for bit-vector reasoning.
@@ -89,7 +91,8 @@ impl fmt::Display for VerusError {
             VerusError::NoBitBlastBlock => write!(
                 f,
                 "bitvector query does not have exactly one `{BITBLAST_MARKER}` block: \
-                 unexpected Verus log shape, or more than one obligation in one log"
+                 unexpected Verus log shape, more than one obligation in one log, text that \
+                 is not SMT-LIB 2.6, or a prelude that gives a name of the block another meaning"
             ),
             VerusError::NoCheckSat => write!(
                 f,
@@ -129,7 +132,7 @@ pub fn extract(log: &str) -> Result<BvObligation, VerusError> {
     }
     // The reader's own rules decide what a command is and what is text, so
     // a string or a quoted symbol that holds a whole block is still text.
-    let layout = crate::smtlib::layout(log).map_err(|_| VerusError::NoBitBlastBlock)?;
+    let layout = layout(log).map_err(|_| VerusError::NoBitBlastBlock)?;
     let mut comments = layout
         .comments
         .iter()
@@ -153,6 +156,24 @@ pub fn extract(log: &str) -> Result<BvObligation, VerusError> {
     let end = only(&|w| w[0].starts_with("check-sat"))
         .filter(|&i| i > start && commands[i].0[0] == "check-sat")
         .ok_or(VerusError::NoCheckSat)?;
+
+    // The prelude is left out, so it must not say what the block means: a
+    // name it introduces is neither declared again in the block nor one of
+    // the indexed operators.
+    let names = |part: &[([String; 3], std::ops::Range<usize>)]| {
+        let names = part
+            .iter()
+            .map(|(_, at)| introduced_names(&log[at.clone()]));
+        names.collect::<Result<Vec<_>, _>>().map(|n| n.concat())
+    };
+    let own = names(&commands[start..end]).map_err(|_| VerusError::NoBitBlastBlock)?;
+    let prelude = names(&commands[..start]).map_err(|_| VerusError::NoBitBlastBlock)?;
+    if prelude
+        .iter()
+        .any(|n| own.contains(n) || INDEXED_OPERATORS.contains(&n.as_str()))
+    {
+        return Err(VerusError::NoBitBlastBlock);
+    }
 
     // The nearest preceding `;; <file>:<line>:<col>` comment names the lemma.
     let location = comments
@@ -309,6 +330,34 @@ mod tests {
         // Two checks, however they are written.
         let log = format!("{BITVECTOR_MARKER}{block}( check-sat )\n");
         assert_eq!(extract(&log), Err(VerusError::NoCheckSat));
+    }
+
+    /// What is left out must not change what is kept: Z3 takes a prelude's
+    /// `zero_extend` for the one the block means.
+    #[test]
+    fn a_prelude_that_renames_what_the_block_uses_is_refused() {
+        let block = format!(
+            "(set-option :{BITBLAST_MARKER})(declare-const x (_ BitVec 8))\n\
+             (assert (distinct ((_ zero_extend 8) x) ((_ zero_extend 8) x)))(check-sat)"
+        );
+        let with = |prelude: &str| extract(&format!("{BITVECTOR_MARKER}\n{prelude}{block}"));
+        for bad in [
+            "(declare-fun zero_extend ((_ BitVec 8)) (_ BitVec 16))",
+            "(define-fun |extract| ((a (_ BitVec 8))) (_ BitVec 8) a)",
+            "(declare-datatypes ((D 0)) (((rotate_left (f Int)))))",
+            "(declare-const x (_ BitVec 4))",
+            "(declare-datatypes ((D 0)) (((mk (x Int)))))",
+        ] {
+            assert_eq!(with(bad), Err(VerusError::NoBitBlastBlock), "{bad}");
+        }
+        // Other names, and the operators used as such, are fine.
+        for good in [
+            "(declare-fun y ((_ BitVec 8)) (_ BitVec 16))",
+            "(define-fun f ((a (_ BitVec 8))) (_ BitVec 4) ((_ extract 3 0) a))",
+            "(assert (= ((_ zero_extend 8) #x01) #x0001))",
+        ] {
+            assert!(with(good).is_ok(), "{good}");
+        }
     }
 
     #[test]
