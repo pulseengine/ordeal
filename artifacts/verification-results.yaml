@@ -3948,3 +3948,16 @@ artifacts:
         target: VER-105
       - type: part-of-execution
         target: VE-091
+
+  - id: VE-092
+    type: verification-execution
+    title: Full workspace test run of the v0.39.2 commit
+    status: implemented
+    fields:
+      environment: macOS arm64, rustc 1.100.0, nice -n 19
+      executor: local
+      timestamp: 2026-12-24 19:01:11+00:00
+      version: 0a3a041
+    links:
+      - type: traces-to
+        target: TR-111
