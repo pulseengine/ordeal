@@ -597,20 +597,37 @@ pub(crate) const INDEXED_OPERATORS: &[&str] = &[
     "repeat",
 ];
 
-/// The names a `declare-…` or `define-…` command may introduce, without the
-/// bars of a quoted one. For the commands that introduce several, that is
-/// every word in them: too many, never too few.
+/// The names a command may introduce, without the bars of a quoted one: what
+/// a `declare-…` or `define-…` declares, and every `:named` term. For the
+/// commands that declare several names it is every word in them: too many,
+/// never too few.
 pub(crate) fn introduced_names(command: &str) -> Result<Vec<String>, SmtError> {
-    let mut words = tokenize(command)?.into_iter().filter_map(|t| match t {
-        Tok::Atom(w) | Tok::Quoted(w) => Some(w),
-        Tok::Open | Tok::Close => None,
-    });
-    let head = words.next().unwrap_or_default();
-    Ok(match head.as_str() {
-        "declare-datatype" | "declare-datatypes" | "define-funs-rec" => words.collect(),
-        h if h.starts_with("declare-") || h.starts_with("define-") => words.take(1).collect(),
-        _ => Vec::new(),
-    })
+    let words: Vec<(String, bool)> = tokenize(command)?
+        .into_iter()
+        .filter_map(|t| match t {
+            Tok::Atom(w) => Some((w, false)),
+            Tok::Quoted(w) => Some((w, true)),
+            Tok::Open | Tok::Close => None,
+        })
+        .collect();
+    let head = words.first().map_or("", |(w, _)| w.as_str());
+    let declared = match head {
+        "declare-const" | "declare-fun" | "declare-sort" | "define-const" | "define-fun"
+        | "define-fun-rec" | "define-sort" => 1,
+        h if h.starts_with("declare-") || h.starts_with("define-") => words.len(),
+        _ => 0,
+    };
+    let named = words
+        .windows(2)
+        .filter(|w| w[0] == (":named".to_string(), false))
+        .map(|w| w[1].0.clone());
+    Ok(words
+        .iter()
+        .skip(1)
+        .take(declared)
+        .map(|(w, _)| w.clone())
+        .chain(named)
+        .collect())
 }
 
 /// Parse a whole token stream into the sequence of top-level s-expressions

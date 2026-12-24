@@ -347,6 +347,9 @@ mod tests {
             "(declare-datatypes ((D 0)) (((rotate_left (f Int)))))",
             "(declare-const x (_ BitVec 4))",
             "(declare-datatypes ((D 0)) (((mk (x Int)))))",
+            "(declare-codatatypes ((D 0)) (((mk (x Int)))))",
+            "(assert (! true :named x))",
+            "(assert (forall ((i Int)) (or (! (= i 0) :named |x|) true)))",
         ] {
             assert_eq!(with(bad), Err(VerusError::NoBitBlastBlock), "{bad}");
         }
@@ -355,6 +358,7 @@ mod tests {
             "(declare-fun y ((_ BitVec 8)) (_ BitVec 16))",
             "(define-fun f ((a (_ BitVec 8))) (_ BitVec 4) ((_ extract 3 0) a))",
             "(assert (= ((_ zero_extend 8) #x01) #x0001))",
+            "(assert (! (= x 1) :qid x :named other))",
         ] {
             assert!(with(good).is_ok(), "{good}");
         }
