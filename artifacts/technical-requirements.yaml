@@ -2563,3 +2563,21 @@ artifacts:
     links:
       - type: derives-from
         target: SYS-006
+
+  - id: TR-113
+    type: sw-req
+    title: ordeal verus finds the obligation in a log by the reader's own rules
+    status: implemented
+    release: v0.39.2
+    description: "ordeal verus cut the bitvector block out of a Verus log line by line. A block that stood inside a string, a quoted symbol or after exit was taken for the obligation, so a log without that obligation could answer unsat with a certificate; an assert on the same line as a set-option was dropped, so an unsatisfiable obligation could answer sat. Requirement: the block, its one check-sat and the spin-off comment are found with the word rules of TR-109, on whole commands up to the first exit; a log that is not well-formed is refused. The output for logs that Verus writes does not change."
+    tags: [smtlib, verus, soundness]
+    fields:
+      effect: behaviour
+      priority: must
+      req-type: functional
+      verification-criteria: The crafted logs (block in a string, in a quoted symbol, after exit; marker in a string; a second check-sat with a space) are refused; an assert that shares a line with a set-option is kept; the real Verus logs give the same output as v0.39.1.
+    links:
+      - type: derives-from
+        target: SYS-006
+      - type: allocated-to
+        target: ARC-001
