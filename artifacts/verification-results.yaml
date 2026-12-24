@@ -3961,3 +3961,16 @@ artifacts:
     links:
       - type: traces-to
         target: TR-111
+
+  - id: VV-170
+    type: verification-verdict
+    title: "VER-111 pass: ill-sorted conditions and huge extensions are Unknown"
+    status: implemented
+    fields:
+      evidence: "cargo test --all --release --no-fail-fast on 0a3a041: 471 passed, 0 failed, 8 ignored in 22 test binaries, exit 0. an_ill_sorted_condition_or_a_huge_extension_is_unknown is among the passed. Negative control: the test panics on v0.39.1, as VER-111 records."
+      verdict: pass
+    links:
+      - type: result-of
+        target: VER-111
+      - type: part-of-execution
+        target: VE-092
