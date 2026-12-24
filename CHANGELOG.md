@@ -28,6 +28,10 @@ a different list of commands than the standard's rules for words give.
 
 - A word ends at the first character that cannot be part of one (SMT-LIB
   2.6, section 3.1), so also at `"` and `|`.
+- An `ite` whose condition compares two different widths, and an extension
+  by nearly 2^32 bits, are sort errors and the answer is `Unknown`. The
+  first panicked, the second asked for gigabytes of memory. A `TermDag`
+  refused both before.
 
 ### Changed
 
