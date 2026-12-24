@@ -2026,3 +2026,18 @@ artifacts:
     links:
       - type: verifies
         target: TR-109
+
+  - id: VER-111
+    type: sw-verification
+    title: Ill-sorted conditions and huge extensions are Unknown (TR-111)
+    status: implemented
+    release: v0.39.2
+    description: "crates/ordeal/src/solver.rs: an_ill_sorted_condition_or_a_huge_extension_is_unknown runs four queries through validate and check. It panics on v0.39.1."
+    tags: [robustness, negative-control]
+    fields:
+      coverage: a comparison of two widths as a condition, plain and negated; zero and sign extension by 2^32 - 1 bits
+      method: automated-test
+      steps: "run: cargo test -p ordeal --lib -- an_ill_sorted_condition_or_a_huge_extension_is_unknown"
+    links:
+      - type: verifies
+        target: TR-111
