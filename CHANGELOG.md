@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+**`ordeal check` could answer unsat, with a certificate, for a satisfiable
+script.** The SMT-LIB text reader did not end a word at a quote or a bar.
+In `(set-info :k")(assert (= #b0 #b1))(set-info :j")` the middle command is
+part of a string; the reader ran it. The certificate is for the query as
+the reader understood it, so re-checking it does not find the mistake.
+
+You are affected if you give ordeal SMT-LIB text (`ordeal check`,
+`ordeal verus`, `ordeal::smtlib`) in which a `"` or `|` directly follows
+another word. Programs that build queries with the Rust types are not.
+
+What to do: update, and run the check again for text you did not write or
+print yourself. `ordeal check FILE --cert-out OUT --echo` stores the query
+as ordeal read it, to compare with the file.
+
+Falsification: this release is wrong if ordeal reads an SMT-LIB script as
+a different list of commands than the standard's rules for words give.
+
+### Fixed
+
+- A word ends at the first character that cannot be part of one (SMT-LIB
+  2.6, section 3.1), so also at `"` and `|`.
+
+### Changed
+
+- The text reader refuses, with a parse error, characters SMT-LIB does not
+  have outside strings, quoted symbols and comments (for example a
+  no-break space, a form feed or an apostrophe), and a carriage return
+  inside a comment that is not part of a line end. Before, some of these
+  were read as white space or as part of a word.
+
 ## [0.39.1] - 2026-12-23
 
 **Check results that came from joined Verus logs again: `ordeal verus` read
