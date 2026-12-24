@@ -2547,3 +2547,19 @@ artifacts:
         target: SYS-006
       - type: allocated-to
         target: ARC-001
+
+  - id: TR-111
+    type: sw-req
+    title: An ill-sorted ite condition and an extension past 128 bits are sort errors
+    status: implemented
+    release: v0.39.2
+    description: "The sort check did not look at the condition of an ite and added the width of an extension without checking for overflow. A condition that compares two widths panicked in the encoder, and an extension by nearly 2^32 bits asked for gigabytes of memory; a deadline did not stop it. No answer was wrong. Requirement: Solver::validate reports both as an error and every check answers Unknown."
+    tags: [robustness]
+    fields:
+      effect: behaviour
+      priority: must
+      req-type: functional
+      verification-criteria: an_ill_sorted_condition_or_a_huge_extension_is_unknown passes; it panics on v0.39.1.
+    links:
+      - type: derives-from
+        target: SYS-006
