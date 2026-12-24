@@ -70,6 +70,7 @@
 use crate::eval::bv_sort;
 use crate::{BoolTerm, BvTerm, CheckResult, Solver, Sort};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 // ─── Negative-control mutation hooks (#281 E0, test-only) ────────────────────
 //
@@ -335,12 +336,46 @@ fn is_word_char(c: char) -> bool {
 /// reader does not guess: a word ends at the first character that cannot be
 /// part of one, and a character SMT-LIB has no use for there is an error.
 fn tokenize(src: &str) -> Result<Vec<Tok>, SmtError> {
-    let mut toks = Vec::new();
-    let mut chars = src.chars().peekable();
-    while let Some(&c) = chars.peek() {
-        match c {
+    Ok(lex(src)?.into_iter().filter_map(|(tok, _)| tok).collect())
+}
+
+/// The characters of a text, with a look at the next one and the position.
+struct Cursor<'a> {
+    len: usize,
+    rest: std::str::Chars<'a>,
+}
+
+impl Cursor<'_> {
+    fn peek(&self) -> Option<char> {
+        self.rest.clone().next()
+    }
+
+    fn next(&mut self) -> Option<char> {
+        self.rest.next()
+    }
+
+    /// The byte offset of the next character.
+    fn at(&self) -> usize {
+        self.len - self.rest.as_str().len()
+    }
+}
+
+/// A token, or `None` for a line comment, and where it stands (bytes).
+type Piece = (Option<Tok>, Range<usize>);
+
+/// [`tokenize`], keeping the comments and the positions.
+fn lex(src: &str) -> Result<Vec<Piece>, SmtError> {
+    let mut pieces = Vec::new();
+    let mut chars = Cursor {
+        len: src.len(),
+        rest: src.chars(),
+    };
+    while let Some(c) = chars.peek() {
+        let start = chars.at();
+        let piece = match c {
             c if is_smt_space(c) => {
                 chars.next();
+                continue;
             }
             ';' => {
                 // Line comment: consume through the newline. The standard also
@@ -356,14 +391,15 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, SmtError> {
                         ));
                     }
                 }
+                None
             }
             '(' => {
                 chars.next();
-                toks.push(Tok::Open);
+                Some(Tok::Open)
             }
             ')' => {
                 chars.next();
-                toks.push(Tok::Close);
+                Some(Tok::Close)
             }
             '"' => {
                 // An SMT-LIB string literal (§3.1, #311): one token up to the
@@ -380,7 +416,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, SmtError> {
                         }
                         Some('"') => {
                             s.push('"');
-                            if chars.peek() == Some(&'"') {
+                            if chars.peek() == Some('"') {
                                 chars.next();
                                 s.push('"');
                             } else {
@@ -390,7 +426,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, SmtError> {
                         Some(c) => s.push(c),
                     }
                 }
-                toks.push(Tok::Atom(s));
+                Some(Tok::Atom(s))
             }
             '|' => {
                 // A `|...|` quoted symbol (SMT-LIB 2.6 §3.1): whitespace and
@@ -424,11 +460,11 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, SmtError> {
                         Some(c) => inner.push(c),
                     }
                 }
-                toks.push(quoted_token(inner));
+                Some(quoted_token(inner))
             }
             c if is_word_char(c) => {
                 let mut s = String::new();
-                while let Some(&c) = chars.peek() {
+                while let Some(c) = chars.peek() {
                     if !is_word_char(c)
                         && !(matches!(c, '"' | '|') && mutated(Mutation::WordKeepsQuote))
                     {
@@ -437,7 +473,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, SmtError> {
                     s.push(c);
                     chars.next();
                 }
-                toks.push(Tok::Atom(s));
+                Some(Tok::Atom(s))
             }
             c => {
                 return Err(SmtError::Parse(format!(
@@ -445,9 +481,72 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, SmtError> {
                     c as u32
                 )));
             }
+        };
+        pieces.push((piece, start..chars.at()));
+    }
+    Ok(pieces)
+}
+
+/// The shape of a script, for a caller that picks commands out of it.
+pub(crate) struct Layout {
+    /// Every line comment, `;` included.
+    pub(crate) comments: Vec<Range<usize>>,
+    /// Every command up to the first `exit`: its first three words (a list
+    /// or a quoted symbol among them is an empty word) and where it stands.
+    pub(crate) commands: Vec<([String; 3], Range<usize>)>,
+}
+
+/// Find the comments and the commands of `src` by the reader's own rules.
+pub(crate) fn layout(src: &str) -> Result<Layout, SmtError> {
+    let mut out = Layout {
+        comments: Vec::new(),
+        commands: Vec::new(),
+    };
+    let (mut depth, mut item, mut start) = (0usize, 0usize, 0usize);
+    let mut words: [String; 3] = Default::default();
+    for (tok, at) in lex(src)? {
+        let Some(tok) = tok else {
+            out.comments.push(at);
+            continue;
+        };
+        match tok {
+            Tok::Open => {
+                if depth == 0 {
+                    (item, start) = (0, at.start);
+                }
+                item += usize::from(depth == 1);
+                depth += 1;
+            }
+            Tok::Close if depth == 0 => {
+                return Err(SmtError::Parse("unexpected ')'".into()));
+            }
+            Tok::Close => {
+                depth -= 1;
+                if depth == 0 {
+                    let words = std::mem::take(&mut words);
+                    if words[0] == "exit" {
+                        return Ok(out);
+                    }
+                    out.commands.push((words, start..at.end));
+                }
+            }
+            Tok::Atom(_) | Tok::Quoted(_) if depth == 0 => {
+                return Err(SmtError::Parse("a word outside every command".into()));
+            }
+            Tok::Atom(a) if depth == 1 => {
+                if let Some(w) = words.get_mut(item) {
+                    *w = a;
+                }
+                item += 1;
+            }
+            Tok::Quoted(_) if depth == 1 => item += 1,
+            Tok::Atom(_) | Tok::Quoted(_) => {}
         }
     }
-    Ok(toks)
+    if depth > 0 {
+        return Err(SmtError::Parse("unclosed '('".into()));
+    }
+    Ok(out)
 }
 
 /// Parse a whole token stream into the sequence of top-level s-expressions

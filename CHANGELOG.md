@@ -37,6 +37,11 @@ a different list of commands than the standard's rules for words give.
 
 ### Fixed
 
+- `ordeal verus` picks the obligation out of a log command by command, with
+  the same rules as `ordeal check`. It went line by line, so a block inside
+  a string, a quoted symbol or after `(exit)` counted as one (a wrong
+  `unsat`), and an `assert` on the same line as a `set-option` was dropped (a
+  wrong `sat`). A log that is not well-formed SMT-LIB is now refused.
 - A word ends at the first character that cannot be part of one (SMT-LIB
   2.6, section 3.1), so also at `"` and `|`.
 - An `ite` whose condition compares two different widths, and an extension

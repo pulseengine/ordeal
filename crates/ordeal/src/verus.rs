@@ -58,6 +58,9 @@ const BITVECTOR_MARKER: &str = ";; query spun off because: bitvector";
 /// Verus switches Z3 into bit-blasting mode immediately before the block.
 const BITBLAST_MARKER: &str = "tactic.default_tactic sat";
 
+/// The option [`BITBLAST_MARKER`] sets, as SMT-LIB spells it.
+const BITBLAST_OPTION: &str = ":tactic.default_tactic";
+
 /// Why a Verus log could not be turned into a QF_BV obligation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VerusError {
@@ -121,54 +124,52 @@ pub struct BvObligation {
 /// with [`VerusError::NoCheckSat`]: one result cannot speak for several
 /// obligations, and Verus writes one file per obligation.
 pub fn extract(log: &str) -> Result<BvObligation, VerusError> {
-    if !log.contains(BITVECTOR_MARKER) {
+    if !is_bitvector_query(log) {
         return Err(VerusError::NotBitVector);
     }
-    let lines: Vec<&str> = log.lines().collect();
-
-    let count = |needle: &str| {
-        lines
-            .iter()
-            .filter(|l| !l.trim_start().starts_with(';'))
-            .map(|l| l.matches(needle).count())
-            .sum::<usize>()
-    };
-    if count(BITBLAST_MARKER) > 1 {
-        return Err(VerusError::NoBitBlastBlock);
-    }
-    if count("(check-sat") > 1 {
-        return Err(VerusError::NoCheckSat);
+    // The reader's own rules decide what a command is and what is text, so
+    // a string or a quoted symbol that holds a whole block is still text.
+    let layout = crate::smtlib::layout(log).map_err(|_| VerusError::NoBitBlastBlock)?;
+    let mut comments = layout
+        .comments
+        .iter()
+        .map(|c| (c.end, log[c.clone()].trim()));
+    if !comments
+        .clone()
+        .any(|(_, c)| c.starts_with(BITVECTOR_MARKER))
+    {
+        return Err(VerusError::NotBitVector);
     }
 
     // Verus emits the prelude first, then reconfigures Z3 immediately before
-    // the goal.
-    let start = lines
-        .iter()
-        .position(|l| l.contains(BITBLAST_MARKER))
+    // the goal. One block, one check.
+    let commands = &layout.commands;
+    let only = |is: &dyn Fn(&[String; 3]) -> bool| {
+        let mut hits = (0..commands.len()).filter(|&i| is(&commands[i].0));
+        hits.next().filter(|_| hits.next().is_none())
+    };
+    let start = only(&|w| w[0] == "set-option" && w[1] == BITBLAST_OPTION && w[2] == "sat")
         .ok_or(VerusError::NoBitBlastBlock)?;
-    let end = lines[start..]
-        .iter()
-        .position(|l| l.trim() == "(check-sat)")
-        .map(|i| start + i)
+    let end = only(&|w| w[0].starts_with("check-sat"))
+        .filter(|&i| i > start && commands[i].0[0] == "check-sat")
         .ok_or(VerusError::NoCheckSat)?;
 
     // The nearest preceding `;; <file>:<line>:<col>` comment names the lemma.
-    let location = lines[..start]
-        .iter()
-        .rev()
-        .find(|l| l.starts_with(";; ") && l.contains(".rs:"))
-        .map(|l| l.trim_start_matches(";; ").trim().to_string());
+    let location = comments
+        .rfind(|(end, c)| {
+            *end <= commands[start].1.start && c.starts_with(";; ") && c.contains(".rs:")
+        })
+        .map(|(_, c)| c.trim_start_matches(";; ").to_string());
 
-    // Keep the block verbatim minus solver-configuration noise, which carries
-    // no semantics: `set-option` tunes Z3, `get-info` asks for statistics.
+    // Keep the block's commands verbatim minus solver-configuration noise,
+    // which carries no semantics: `set-option` tunes Z3, `get-info` asks for
+    // statistics.
     let mut out = String::from("(set-logic QF_BV)\n");
-    for line in &lines[start..=end] {
-        let t = line.trim_start();
-        if t.starts_with("(set-option") || t.starts_with("(get-info") {
-            continue;
+    for (words, at) in &commands[start..=end] {
+        if !matches!(words[0].as_str(), "set-option" | "get-info") {
+            out.push_str(&log[at.clone()]);
+            out.push('\n');
         }
-        out.push_str(line);
-        out.push('\n');
     }
     Ok(BvObligation {
         location,
@@ -279,6 +280,43 @@ mod tests {
     /// as `=` over BOOLEAN operands. This is the obligation that exposed the
     /// gap: before boolean `=` was supported the reader died with
     /// `unsupported: bitvector operator 'and'`.
+    /// Commands are what SMT-LIB says they are, not lines that look like
+    /// them. Each of these logs answered wrongly before v0.39.2.
+    #[test]
+    fn text_that_only_looks_like_a_command_is_not_one() {
+        let block = format!("\n(set-option :{BITBLAST_MARKER})\n(assert false)\n(check-sat)\n");
+        // The whole block stands in a string, a quoted symbol or after `exit`.
+        for (before, after) in [
+            ("(set-info :note \"", "\")\n"),
+            ("(set-info :note |", "|)\n"),
+            ("(exit)", ""),
+        ] {
+            for end in ["", "( check-sat )\n"] {
+                let log = format!("{BITVECTOR_MARKER}\n{before}{block}{after}{end}");
+                assert!(extract(&log).is_err(), "{log}");
+            }
+        }
+        // The spin-off marker counts only as a comment.
+        let log = format!("; root\n(set-info :note \"\n{BITVECTOR_MARKER}\n\"){block}");
+        assert_eq!(extract(&log), Err(VerusError::NotBitVector));
+        // Two checks, however they are written.
+        let log = format!("{BITVECTOR_MARKER}{block}( check-sat )\n");
+        assert_eq!(extract(&log), Err(VerusError::NoCheckSat));
+    }
+
+    #[test]
+    fn a_command_is_kept_whatever_shares_its_line() {
+        let log = format!(
+            "{BITVECTOR_MARKER}\n(set-option :{BITBLAST_MARKER})(assert (= #b0 #b1))\n\
+             (set-option\n :rlimit 0) (assert (= #b1 #b1)) (get-info :version)\n( check-sat )"
+        );
+        let o = extract(&log).expect("one block, one check");
+        assert_eq!(
+            o.script,
+            "(set-logic QF_BV)\n(assert (= #b0 #b1))\n(assert (= #b1 #b1))\n( check-sat )\n"
+        );
+    }
+
     #[test]
     fn gale_mpu_biconditional_discharges() {
         let o = extract(REAL_MPU_LOG).expect("gale's mpu obligation must lift");
