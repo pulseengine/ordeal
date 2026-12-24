@@ -621,11 +621,17 @@ pub(crate) fn introduced_names(command: &str) -> Result<Vec<String>, SmtError> {
         .windows(2)
         .filter(|w| w[0] == (":named".to_string(), false))
         .map(|w| w[1].0.clone());
+    // Z3 gives every constructor `c` of a datatype a tester `is-c`.
+    let testers = words
+        .iter()
+        .filter(|_| head.starts_with("declare-datatype"))
+        .map(|(w, _)| format!("is-{w}"));
     Ok(words
         .iter()
         .skip(1)
         .take(declared)
         .map(|(w, _)| w.clone())
+        .chain(testers)
         .chain(named)
         .collect())
 }

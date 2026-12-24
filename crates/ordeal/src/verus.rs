@@ -182,9 +182,10 @@ pub fn extract(log: &str) -> Result<BvObligation, VerusError> {
         })
         .map(|(_, c)| c.trim_start_matches(";; ").to_string());
 
-    // Keep the block's commands verbatim minus solver-configuration noise,
-    // which carries no semantics: `set-option` tunes Z3, `get-info` asks for
-    // statistics.
+    // Keep the block's commands verbatim minus `get-info` (statistics)
+    // and `set-option`. The block is read as the standard defines it: Z3's
+    // `rewriter.hi_div0 false`, which leaves division by zero open, is not
+    // followed.
     let mut out = String::from("(set-logic QF_BV)\n");
     for (words, at) in &commands[start..=end] {
         if !matches!(words[0].as_str(), "set-option" | "get-info") {
@@ -337,7 +338,7 @@ mod tests {
     #[test]
     fn a_prelude_that_renames_what_the_block_uses_is_refused() {
         let block = format!(
-            "(set-option :{BITBLAST_MARKER})(declare-const x (_ BitVec 8))\n\
+            "(set-option :{BITBLAST_MARKER})(declare-const x (_ BitVec 8))(declare-const is-y Bool)\n\
              (assert (distinct ((_ zero_extend 8) x) ((_ zero_extend 8) x)))(check-sat)"
         );
         let with = |prelude: &str| extract(&format!("{BITVECTOR_MARKER}\n{prelude}{block}"));
@@ -347,7 +348,7 @@ mod tests {
             "(declare-datatypes ((D 0)) (((rotate_left (f Int)))))",
             "(declare-const x (_ BitVec 4))",
             "(declare-datatypes ((D 0)) (((mk (x Int)))))",
-            "(declare-codatatypes ((D 0)) (((mk (x Int)))))",
+            "(declare-datatype D ((y)))", // Z3 adds `is-y`
             "(assert (! true :named x))",
             "(assert (forall ((i Int)) (or (! (= i 0) :named |x|) true)))",
         ] {
