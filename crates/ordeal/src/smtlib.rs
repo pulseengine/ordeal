@@ -92,6 +92,8 @@ pub(crate) enum Mutation {
     ChainEqDropLast,
     /// `=>` left-associated instead of right-associated.
     ImpliesLeftAssoc,
+    /// A word that runs on over a quote or a bar instead of ending there.
+    WordKeepsQuote,
 }
 
 #[cfg(all(test, feature = "oracle"))]
@@ -253,13 +255,17 @@ const RESERVED_WORDS: &[&str] = &[
     "set-option",
 ];
 
+/// A character of a simple symbol (SMT-LIB 2.6 section 3.1).
+fn is_simple_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "~!@$%^&*_-+=<>.?/".contains(c)
+}
+
 /// Whether `s` is an SMT-LIB 2.6 §3.1 simple symbol: a non-empty sequence
 /// of letters, digits and `~ ! @ $ % ^ & * _ - + = < > . ? /` that does not
 /// start with a digit and is not a reserved word.
 pub fn is_simple_symbol(s: &str) -> bool {
-    let simple_char = |c: char| c.is_ascii_alphanumeric() || "~!@$%^&*_-+=<>.?/".contains(c);
     s.chars().next().is_some_and(|c| !c.is_ascii_digit())
-        && s.chars().all(simple_char)
+        && s.chars().all(is_simple_char)
         && !RESERVED_WORDS.contains(&s)
 }
 
@@ -310,22 +316,44 @@ fn quoted_token(inner: String) -> Tok {
     }
 }
 
+/// The characters SMT-LIB 2.6 section 3.1 calls white space.
+fn is_smt_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r')
+}
+
+/// The characters of the words the reader takes bare: simple symbols,
+/// keywords (`:named`), numerals and `#x…`/`#b…` literals.
+fn is_word_char(c: char) -> bool {
+    is_simple_char(c) || c == ':' || c == '#'
+}
+
 /// Split raw source into tokens: `(`, `)`, `|quoted|` symbols, `"string"`
 /// literals, and bare atoms. Whitespace separates; `;` starts a line
 /// comment (outside a string or a quoted symbol).
+///
+/// Where a word ends decides what is a command and what is text, so the
+/// reader does not guess: a word ends at the first character that cannot be
+/// part of one, and a character SMT-LIB has no use for there is an error.
 fn tokenize(src: &str) -> Result<Vec<Tok>, SmtError> {
     let mut toks = Vec::new();
     let mut chars = src.chars().peekable();
     while let Some(&c) = chars.peek() {
         match c {
-            c if c.is_whitespace() => {
+            c if is_smt_space(c) => {
                 chars.next();
             }
             ';' => {
-                // Line comment: consume through the newline.
-                for c in chars.by_ref() {
+                // Line comment: consume through the newline. The standard also
+                // ends a line at a lone carriage return, some readers do not.
+                while let Some(c) = chars.next() {
                     if c == '\n' {
                         break;
+                    }
+                    if c == '\r' && !matches!(chars.peek(), None | Some('\n')) {
+                        return Err(SmtError::Parse(
+                            "a carriage return inside a comment: it may or may not end the line"
+                                .into(),
+                        ));
                     }
                 }
             }
@@ -398,17 +426,24 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, SmtError> {
                 }
                 toks.push(quoted_token(inner));
             }
-            _ => {
-                // A bare atom runs until whitespace, a paren, or a comment.
+            c if is_word_char(c) => {
                 let mut s = String::new();
                 while let Some(&c) = chars.peek() {
-                    if c.is_whitespace() || c == '(' || c == ')' || c == ';' {
+                    if !is_word_char(c)
+                        && !(matches!(c, '"' | '|') && mutated(Mutation::WordKeepsQuote))
+                    {
                         break;
                     }
                     s.push(c);
                     chars.next();
                 }
                 toks.push(Tok::Atom(s));
+            }
+            c => {
+                return Err(SmtError::Parse(format!(
+                    "unexpected character U+{:04X}",
+                    c as u32
+                )));
             }
         }
     }
@@ -2166,6 +2201,44 @@ mod tests {
     }
 
     // rivet: verifies VER-088
+    /// A word ends where a string literal or a quoted symbol starts, with or
+    /// without a space. The commands inside are text: reading them as commands
+    /// made a satisfiable script `unsat`.
+    // rivet: verifies VER-109
+    #[test]
+    fn a_word_ends_at_a_quote_or_a_bar() {
+        for (q, name) in [('"', "string literal"), ('|', "quoted symbol")] {
+            let src =
+                format!("(set-info :k{q})(assert (= #b0 #b1))(set-info :j{q})\n(check-sat)\n");
+            assert!(is_sat(&src), "{name}: {:?}", verdict_of(&src));
+        }
+        let toks = tokenize("a\"b c\"d|e f|g").unwrap();
+        assert_eq!(toks.len(), 5);
+    }
+
+    /// Characters outside SMT-LIB 2.6 section 3.1 are refused, not skipped or
+    /// joined to a word: another reader may see different words there.
+    // rivet: verifies VER-109
+    #[test]
+    fn a_character_smt_lib_does_not_have_is_a_parse_error() {
+        for src in [
+            "(assert\u{a0}false)(check-sat)",
+            "(assert\u{c}false)(check-sat)",
+            "(assert\u{b}false)(check-sat)",
+            "(assert\u{2028}false)(check-sat)",
+            "(assert false)\u{0}(check-sat)",
+            "(assert a'b)(check-sat)",
+            "(assert a\\b)(check-sat)",
+            "; a carriage return ends this line for some readers\r(assert false)\n(check-sat)",
+        ] {
+            assert!(
+                matches!(verdict_of(src), Err(SmtError::Parse(_))),
+                "{src:?}"
+            );
+        }
+        assert!(solve_str("; dos line\r\n(assert true)\r\n\t(check-sat)\r\n").is_ok());
+    }
+
     #[test]
     fn an_unterminated_string_literal_is_a_parse_error() {
         for src in [
