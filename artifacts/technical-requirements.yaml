@@ -2569,7 +2569,7 @@ artifacts:
     title: ordeal verus finds the obligation in a log by the reader's own rules
     status: implemented
     release: v0.39.2
-    description: "ordeal verus cut the bitvector block out of a Verus log line by line. A block that stood inside a string, a quoted symbol or after exit was taken for the obligation, so a log without that obligation could answer unsat with a certificate; an assert on the same line as a set-option was dropped, so an unsatisfiable obligation could answer sat. Requirement: the block, its one check-sat and the spin-off comment are found with the word rules of TR-109, on whole commands up to the first exit; a log that is not well-formed is refused. The output for logs that Verus writes does not change."
+    description: "ordeal verus cut the bitvector block out of a Verus log line by line. A block that stood inside a string, a quoted symbol or after exit was taken for the obligation, so a log without that obligation could answer unsat with a certificate; an assert on the same line as a set-option was dropped, so an unsatisfiable obligation could answer sat. The part before the block was dropped without a look at the names it introduces, so a declared zero_extend gave the block another meaning in Z3 than in ordeal. Requirement: the block, its one check-sat and the spin-off comment are found with the word rules of TR-109, on whole commands up to the first exit; a log that is not well-formed is refused, and so is one whose dropped part introduces the name of an indexed operator or a name the block declares again. The verdicts for logs that Verus writes do not change."
     tags: [smtlib, verus, soundness]
     fields:
       effect: behaviour
