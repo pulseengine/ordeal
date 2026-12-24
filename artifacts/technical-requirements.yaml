@@ -2529,3 +2529,21 @@ artifacts:
         target: SYS-006
       - type: allocated-to
         target: ARC-001
+
+  - id: TR-109
+    type: sw-req
+    title: The SMT-LIB reader ends a word where the standard does and refuses characters it does not have
+    status: implemented
+    release: v0.39.2
+    description: "The reader ended a bare word only at white space, a parenthesis or a semicolon, so a string literal or a quoted symbol directly after a word was read as part of the word and the commands in it were run: a satisfiable script could answer unsat, with a certificate for the query as misread. Requirement: a word ends at the first character that cannot be part of one (SMT-LIB 2.6 section 3.1); any character the standard does not have outside strings, quoted symbols and comments is a parse error, and so is a lone carriage return inside a comment. Queries built through the Rust interface are not affected."
+    tags: [smtlib, front-end, soundness, release-goal]
+    fields:
+      effect: behaviour
+      priority: must
+      req-type: functional
+      verification-criteria: Both reproducer scripts are sat; the listed characters are parse errors; on 10^4 generated word-split scripts no assertion list differs from Z3's and no script Z3 refuses is accepted; the planted old rule makes that run red.
+    links:
+      - type: derives-from
+        target: SYS-006
+      - type: allocated-to
+        target: ARC-001
