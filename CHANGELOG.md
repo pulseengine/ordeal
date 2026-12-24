@@ -7,15 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-**`ordeal check` could answer unsat, with a certificate, for a satisfiable
-script.** The SMT-LIB text reader did not end a word at a quote or a bar.
-In `(set-info :k")(assert (= #b0 #b1))(set-info :j")` the middle command is
-part of a string; the reader ran it. The certificate is for the query as
-the reader understood it, so re-checking it does not find the mistake.
+**`ordeal check` could give a wrong answer, `unsat` or `sat`, because it
+read an SMT-LIB script differently from the standard.** A wrong `unsat`
+came with a certificate. The text reader did not end a word at a quote or a
+bar. In `(set-info :k")(assert (= #b0 #b1))(set-info :j")` the middle
+command is part of a string; the reader ran it. The other way round, it
+could take a real `assert` for part of a string and leave it out. The
+certificate is for the query as the reader understood it, so re-checking it
+does not find the mistake.
 
 You are affected if you give ordeal SMT-LIB text (`ordeal check`,
-`ordeal verus`, `ordeal::smtlib`) in which a `"` or `|` directly follows
-another word. Programs that build queries with the Rust types are not.
+`ordeal verus`, `ordeal::smtlib`) and
+
+- you use v0.37.0 to v0.39.1, and in the text a `"` or `|` directly follows
+  another word; or
+- you use v0.4.1 to v0.36.1, and the text has a string with a bracket, a
+  semicolon or a bar in it. These versions did not know strings at all. The
+  entry for v0.37.0 below says only that such scripts were refused; that was
+  incomplete.
+
+Programs that build queries with the Rust types are not affected.
 
 What to do: update, and run the check again for text you did not write or
 print yourself. `ordeal check FILE --cert-out OUT --echo` stores the query
