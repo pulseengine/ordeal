@@ -867,7 +867,8 @@ mod tests {
         ];
         const RAW: &[&str] = &[
             "\"", "\"\"", "|", ";", "\n", "\r", "\r\n", " ", "\t", "(", ")", "a", ":b", "7",
-            "\u{a0}", "\u{b}", "\u{c}", "é", "'", ",", "\\", "`", "{", "\u{2028}", "\u{85}",
+            "\u{a0}", "\u{b}", "\u{c}", "é", "'", ",", "\\", "`", "{", "\u{2028}", "\u{85}", "#",
+            ":", "#x", "#b", "#|", "|#", "#||", "||#",
         ];
         let mut rng = XorShift64::new(seed);
         let mut below = move |k: usize| (rng.next() % k as u64) as usize;
@@ -902,7 +903,13 @@ mod tests {
                     k => {
                         // An attribute with a string or a quoted symbol, glued
                         // to the keyword or not.
-                        let (open, close) = if k < 6 { ("\"", "\"") } else { ("|", "|") };
+                        // Z3 reads `#| … |#` as a comment; SMT-LIB has no such
+                        // word, so ordeal must refuse it.
+                        let (open, close) = match (k, below(4)) {
+                            (..6, _) => ("\"", "\""),
+                            (_, 0) => ("#|", "|#"),
+                            _ => ("|", "|"),
+                        };
                         s += "(set-info :k";
                         s += ["", "", " ", "\t", "\n"][below(5)];
                         s += open;
@@ -956,7 +963,7 @@ mod tests {
             tally.summary()
         );
         let _armed = Armed::arm(Mutation::WordKeepsQuote);
-        let control = word_split_run(seed, 500);
+        let control = word_split_run(seed, 5_000);
         eprintln!("control WordKeepsQuote: {}", control.summary());
         assert!(control.disagree > 0, "{}", control.summary());
     }

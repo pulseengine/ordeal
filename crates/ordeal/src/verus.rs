@@ -296,6 +296,13 @@ mod tests {
                 assert!(extract(&log).is_err(), "{log}");
             }
         }
+        // A quoted command name and a check with arguments are not SMT-LIB.
+        for odd in ["(|exit|)", "(|check-sat|)", "()", "(set-info :a 1 #||)"] {
+            let log = format!("{BITVECTOR_MARKER}\n{odd}{block}");
+            assert!(extract(&log).is_err(), "{log}");
+        }
+        let log = format!("{BITVECTOR_MARKER}{block}").replace("(check-sat)", "(check-sat p)");
+        assert!(extract(&log).is_err(), "{log}");
         // The spin-off marker counts only as a comment.
         let log = format!("; root\n(set-info :note \"\n{BITVECTOR_MARKER}\n\"){block}");
         assert_eq!(extract(&log), Err(VerusError::NotBitVector));

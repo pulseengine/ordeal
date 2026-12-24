@@ -56,6 +56,14 @@ a different list of commands than the standard's rules for words give.
   no-break space, a form feed or an apostrophe), and a carriage return
   inside a comment that is not part of a line end. Before, some of these
   were read as white space or as part of a word.
+- It also refuses words SMT-LIB does not have (`#` that does not start a
+  `#x...` or `#b...` literal, `:` inside a word) and `check-sat`,
+  `set-info`, `set-option`, `set-logic`, `get-info`, `get-model`,
+  `get-value` and `exit` with arguments SMT-LIB does not give them. They were
+  read past, and Z3 reads some of them differently: `#|` starts a comment
+  there, and arguments of `check-sat` are assumptions.
+- `ordeal verus` says that a counterexample is one of the bit-vector block.
+  Assertions of the log before the block are not used, as before.
 
 ## [0.39.1] - 2026-12-23
 

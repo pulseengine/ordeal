@@ -93,7 +93,9 @@ pub(crate) enum Mutation {
     ChainEqDropLast,
     /// `=>` left-associated instead of right-associated.
     ImpliesLeftAssoc,
-    /// A word that runs on over a quote or a bar instead of ending there.
+    /// The reader before v0.39.2: a word runs on over a quote or a bar
+    /// instead of ending there, and neither words nor command shapes are
+    /// checked.
     WordKeepsQuote,
 }
 
@@ -322,10 +324,34 @@ fn is_smt_space(c: char) -> bool {
     matches!(c, ' ' | '\t' | '\n' | '\r')
 }
 
-/// The characters of the words the reader takes bare: simple symbols,
-/// keywords (`:named`), numerals and `#x…`/`#b…` literals.
-fn is_word_char(c: char) -> bool {
-    is_simple_char(c) || c == ':' || c == '#'
+/// Whether `w` is a word SMT-LIB has: a simple symbol, reserved word or
+/// number, a keyword (`:` and a simple symbol), or a `#x…`/`#b…` literal.
+fn is_word(w: &str) -> bool {
+    if let Some(hex) = w.strip_prefix("#x") {
+        !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit())
+    } else if let Some(bin) = w.strip_prefix("#b") {
+        !bin.is_empty() && bin.chars().all(|c| matches!(c, '0' | '1'))
+    } else {
+        let name = w.strip_prefix(':').unwrap_or(w);
+        !name.is_empty() && name.chars().all(is_simple_char)
+    }
+}
+
+/// Whether a command that ordeal reads past, or that takes no argument, has
+/// the shape SMT-LIB gives it: `len` counts its head, `arg` is its first
+/// argument if that is a bare word. A script of another shape is not read
+/// the same way by every reader (Z3 takes arguments of `check-sat` as
+/// assumptions), so it is refused. Commands not listed here are `true`.
+fn has_smt_shape(cmd: &str, len: usize, arg: Option<&str>) -> bool {
+    let keyword = arg.is_some_and(|a| a.starts_with(':'));
+    match cmd {
+        "check-sat" | "get-model" | "exit" => len == 1,
+        "set-logic" | "get-value" => len == 2,
+        "get-info" => len == 2 && keyword,
+        "set-info" => (2..=3).contains(&len) && keyword,
+        "set-option" => len == 3 && keyword,
+        _ => true,
+    }
 }
 
 /// Split raw source into tokens: `(`, `)`, `|quoted|` symbols, `"string"`
@@ -462,16 +488,21 @@ fn lex(src: &str) -> Result<Vec<Piece>, SmtError> {
                 }
                 Some(quoted_token(inner))
             }
-            c if is_word_char(c) => {
+            c if is_simple_char(c) || matches!(c, ':' | '#') => {
                 let mut s = String::new();
                 while let Some(c) = chars.peek() {
-                    if !is_word_char(c)
+                    // `:` and `#` only start a word; inside one they make it
+                    // a word SMT-LIB does not have, refused below.
+                    if !(is_simple_char(c) || matches!(c, ':' | '#'))
                         && !(matches!(c, '"' | '|') && mutated(Mutation::WordKeepsQuote))
                     {
                         break;
                     }
                     s.push(c);
                     chars.next();
+                }
+                if !is_word(&s) && !mutated(Mutation::WordKeepsQuote) {
+                    return Err(SmtError::Parse(format!("'{s}' is not a word of SMT-LIB")));
                 }
                 Some(Tok::Atom(s))
             }
@@ -524,6 +555,13 @@ pub(crate) fn layout(src: &str) -> Result<Layout, SmtError> {
                 depth -= 1;
                 if depth == 0 {
                     let words = std::mem::take(&mut words);
+                    // A quoted name or a list is no command, although some
+                    // readers run `(|exit|)`.
+                    if !RESERVED_WORDS.contains(&words[0].as_str())
+                        || !has_smt_shape(&words[0], item, Some(&words[1]))
+                    {
+                        return Err(SmtError::Parse("not an SMT-LIB command".into()));
+                    }
                     if words[0] == "exit" {
                         return Ok(out);
                     }
@@ -1493,6 +1531,13 @@ fn run_script_full<R>(input: &str, check: impl Fn(&Solver) -> R) -> Result<Scrip
             _ => return Err(SmtError::Parse("expected a command list".into())),
         };
         let cmd = as_atom(&items[0]).ok_or_else(|| SmtError::Parse("bad command head".into()))?;
+        if !has_smt_shape(cmd, items.len(), items.get(1).and_then(as_atom))
+            && !mutated(Mutation::WordKeepsQuote)
+        {
+            return Err(SmtError::Parse(format!(
+                "'{cmd}' does not have the arguments SMT-LIB gives it"
+            )));
+        }
         match cmd {
             // Accepted / ignored preamble.
             "set-logic" | "set-info" | "set-option" => {}
@@ -2336,6 +2381,58 @@ mod tests {
             );
         }
         assert!(solve_str("; dos line\r\n(assert true)\r\n\t(check-sat)\r\n").is_ok());
+    }
+
+    /// `#` starts a literal and `:` a keyword, nothing else. Z3 reads `#|` as
+    /// the start of a comment, so accepting it split the text differently.
+    // rivet: verifies VER-109
+    #[test]
+    fn a_word_that_smt_lib_does_not_have_is_a_parse_error() {
+        for src in [
+            "(set-info :a 1 #||)(assert false)(set-info :b 1 ||#)(check-sat)",
+            "(set-info :a 1 #| | |#)(assert false)(set-info :b 1 #| | |#)(check-sat)",
+            "(set-info :a #)(check-sat)",
+            "(set-info :a #x)(check-sat)",
+            "(set-info :a #b2)(check-sat)",
+            "(set-info :a #xfg)(check-sat)",
+            "(set-info :a b#x1)(check-sat)",
+            "(set-info :a b:c)(check-sat)",
+            "(set-info : a)(check-sat)",
+            "(set-info :a:b)(check-sat)",
+        ] {
+            assert!(
+                matches!(verdict_of(src), Err(SmtError::Parse(_))),
+                "{src:?}"
+            );
+        }
+        assert!(is_sat("(set-info :a #xfF)(set-info :b #b01)(check-sat)"));
+    }
+
+    /// A command whose arguments mean nothing to ordeal must still have the
+    /// shape SMT-LIB gives it: Z3 takes the arguments of `check-sat` as
+    /// assumptions.
+    // rivet: verifies VER-109
+    #[test]
+    fn a_command_of_the_wrong_shape_is_a_parse_error() {
+        for src in [
+            "(check-sat false)",
+            "(assert false)(check-sat (assert true))",
+            "(set-info)(check-sat)",
+            "(set-info a b)(check-sat)",
+            "(set-info :a b (assert false))(check-sat)",
+            "(set-option :a)(check-sat)",
+            "(set-logic QF_BV QF_BV)(check-sat)",
+            "(check-sat)(get-model a)",
+            "(check-sat)(exit 0)",
+        ] {
+            assert!(
+                matches!(verdict_of(src), Err(SmtError::Parse(_))),
+                "{src:?}"
+            );
+        }
+        assert!(is_sat(
+            "(set-logic QF_BV)(set-info :a)(set-option :b (c d))(check-sat)(get-model)(exit)"
+        ));
     }
 
     #[test]

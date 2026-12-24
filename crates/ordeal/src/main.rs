@@ -1353,7 +1353,7 @@ fn run_verus(args: &[String]) -> ExitCode {
                 Some(CheckResult::Sat(_)) => {
                     if text {
                         println!(
-                            "SAT    {who}  — obligation does NOT hold (counterexample exists)"
+                            "SAT    {who}  — obligation does NOT hold (its bit-vector block has a counterexample)"
                         );
                     }
                     records.push((who.clone(), "sat", 0));
