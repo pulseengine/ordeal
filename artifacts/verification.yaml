@@ -2041,3 +2041,18 @@ artifacts:
     links:
       - type: verifies
         target: TR-111
+
+  - id: VER-113
+    type: sw-verification
+    title: "Text that only looks like a command is not one: crafted and real Verus logs (TR-113)"
+    status: implemented
+    release: v0.39.2
+    description: "crates/ordeal/src/verus.rs: text_that_only_looks_like_a_command_is_not_one and a_command_is_kept_whatever_shares_its_line, both red before the change. Four faults planted in a copy (exit ignored, marker accepted anywhere, several checks accepted, options kept) each turn one of the module's tests red. The other tests of the module read the two real Verus logs."
+    tags: [smtlib, verus, negative-control]
+    fields:
+      coverage: a block inside a string, a quoted symbol and after exit, with and without a second check-sat; the marker inside a string; commands that share a line or span two
+      method: automated-test
+      steps: "run: cargo test -p ordeal --lib -- verus::"
+    links:
+      - type: verifies
+        target: TR-113
