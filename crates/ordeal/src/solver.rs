@@ -785,6 +785,10 @@ impl Solver {
     /// 65 ms elsewhere (one kernel pass plus freeing the formula), and up
     /// to 230 ms when it lands in the trusted re-check of a verdict already
     /// reached — which then completes, and the checked verdict is returned.
+    /// Large multiplications overrun by seconds (issue #394): in a release
+    /// build, 64-bit multiply chains of 2560 and 4096 nodes returned
+    /// `Unknown` up to 2.5 s late, and a checked `Unsat` up to 6.4 s late.
+    /// Those are observations, not a bound: treat the deadline as soft.
     ///
     /// A query whose whole pipeline is smaller than one clock stride is
     /// never interrupted before its first search conflict, so

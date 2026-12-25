@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Tests
+
+- The deadline charges are checked by counting clock reads instead of timing
+  them (#393): each phase must charge the work its input costs, and a
+  deadline that has passed at any read stops the call at that read. These
+  tests run in the required Test job and give the same answer on a busy
+  machine. The timing tests keep their bounds and their single run, but
+  measure the thread's CPU time instead of wall time, so being preempted no
+  longer fails them. CPU time cannot see waiting, such as memory swapping.
+
+### Documentation
+
+- `Solver::check_with_deadline` states that large multiplications overrun
+  the deadline by seconds (#394). v0.39.0 documented at most 230 ms.
+
 ## [0.39.3] - 2026-12-25
 
 v0.39.2 was tagged but never released; use v0.39.3.

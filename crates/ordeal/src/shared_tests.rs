@@ -10,7 +10,7 @@
 //! slow machine cannot fail the test but a quadratic pass (a factor of 16
 //! over the range) or a tree walk (astronomical) does.
 
-use crate::deadline::reads;
+use crate::deadline::{cpu, reads};
 use crate::query::{SliverCheckResult, TermCheckResult};
 use crate::shared::{ArrayId, BoolId, BvId, DagError, TermDag};
 use crate::sliver::{ArrayTerm, ExtBoolTerm, ExtBvTerm, ExtOp};
@@ -867,10 +867,9 @@ fn assert_bounded(what: &str, lowering: Duration, call: impl FnOnce(u64) -> Chec
         lowering > Duration::from_millis(t),
         "{what}: the lowering alone ({lowering:?}) must exceed the deadline ({t} ms)"
     );
+    // One run, in CPU time, as `deadline_tests::assert_bounded` (#393).
     let before = reads::count();
-    let start = Instant::now();
-    let result = call(t);
-    let took = start.elapsed();
+    let (took, result) = cpu::timed(|| call(t));
     assert!(
         matches!(result, CheckResult::Unknown),
         "{what}: an expired deadline must be Unknown, got {}",
@@ -900,19 +899,19 @@ fn a_short_deadline_bounds_a_dag_query() {
     let (_, xn) = poly_chain(&mut dag, 150, 32);
     let zero = dag.constant(0, 32);
     let root = dag.ne(xn, zero);
-    let start = Instant::now();
-    let s = Solver::from_dag(&dag, &[root]).expect("valid");
-    assert!(s.lower_clauses() > 500_000, "the query must be large");
-    let lowering = start.elapsed();
+    let (lowering, ()) = cpu::timed(|| {
+        let s = Solver::from_dag(&dag, &[root]).expect("valid");
+        assert!(s.lower_clauses() > 500_000, "the query must be large");
+    });
     assert_bounded("core DAG", lowering, |t| {
         Solver::check_dag_with_deadline(&dag, &[root], t)
     });
     // Sliver: the read-back chain at n = 800 (a side table of 640 800).
     let (dag, root) = read_back_unsat(800);
-    let start = Instant::now();
-    let s = Solver::from_dag(&dag, &[root]).expect("valid");
-    s.lower_clauses();
-    let lowering = start.elapsed();
+    let (lowering, ()) = cpu::timed(|| {
+        let s = Solver::from_dag(&dag, &[root]).expect("valid");
+        s.lower_clauses();
+    });
     assert_bounded("sliver DAG", lowering, |t| {
         Solver::check_dag_with_deadline(&dag, &[root], t)
     });

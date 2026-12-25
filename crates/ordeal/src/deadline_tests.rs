@@ -10,7 +10,7 @@
 //! first looked at the clock: measured on the 50 × 50 store-chain query in
 //! a debug build, 1.63 s for a 100 ms deadline.
 
-use crate::deadline::{Clock, reads};
+use crate::deadline::{Clock, STRIDE, cpu, reads};
 use crate::sliver::{ArrayTerm, ExtBoolTerm, ExtBvTerm, ExtOp};
 use crate::solver::{CheckResult, Solver};
 use crate::term::{BoolTerm, BvTerm, Sort};
@@ -85,21 +85,21 @@ fn deadline_and_slack(lowering: Duration) -> (u64, Duration) {
     (t, slack)
 }
 
-/// Run `call` under the deadline derived from `lowering`; it must answer
+/// Run `call` once under the deadline derived from `lowering`; it must answer
 /// `Unknown` within `t + slack` — and `lowering` (the lowering alone)
-/// exceeds `t`, so before #375 this could not hold.
+/// exceeds `t`, so before #375 this could not hold. The deadline is wall
+/// time; what the call and the lowering take is CPU time (#393).
 fn assert_bounded(what: &str, lowering: Duration, call: impl FnOnce(u64) -> CheckResult) {
     let (t, slack) = deadline_and_slack(lowering);
     assert!(
         lowering > Duration::from_millis(t),
         "{what}: the lowering alone ({lowering:?}) must exceed the deadline ({t} ms)"
     );
-    let start = Instant::now();
-    let result = call(t);
-    let took = start.elapsed();
+    let (took, result) = cpu::timed(|| call(t));
     assert!(
         matches!(result, CheckResult::Unknown),
-        "{what}: an expired deadline must be Unknown, got {result:?}"
+        "{what}: an expired deadline must be Unknown, got {result:?} after {took:?} \
+         ({t} ms deadline, lowering alone {lowering:?})"
     );
     let bound = Duration::from_millis(t) + slack;
     assert!(
@@ -116,13 +116,13 @@ fn assert_bounded(what: &str, lowering: Duration, call: impl FnOnce(u64) -> Chec
 #[test]
 fn deadline_bounds_sliver_elimination_and_lowering() {
     let q = store_chain_query(50, 50);
-    let start = Instant::now();
-    let solver = Solver::from_sliver(&q).expect("in the sliver");
-    assert!(
-        solver.lower_clauses() > 1_000_000,
-        "the query must be large"
-    );
-    let lowering = start.elapsed();
+    let (lowering, ()) = cpu::timed(|| {
+        let solver = Solver::from_sliver(&q).expect("in the sliver");
+        assert!(
+            solver.lower_clauses() > 1_000_000,
+            "the query must be large"
+        );
+    });
     assert_bounded("sliver 50x50", lowering, |t| {
         Solver::check_sliver_with_deadline(&q, t)
     });
@@ -135,9 +135,8 @@ fn deadline_bounds_sliver_elimination_and_lowering() {
 #[test]
 fn deadline_bounds_core_lowering() {
     let s = mul_chain(40);
-    let start = Instant::now();
-    assert!(s.lower_clauses() > 100_000, "the query must be large");
-    let lowering = start.elapsed();
+    let (lowering, ()) =
+        cpu::timed(|| assert!(s.lower_clauses() > 100_000, "the query must be large"));
     assert_bounded("mul chain 40", lowering, |t| s.check_with_deadline(t));
 }
 
@@ -280,9 +279,7 @@ fn sized<I>(
     let mut n = n0;
     for _ in 0..12 {
         let input = make(n);
-        let start = Instant::now();
-        unbounded(&input);
-        let took = start.elapsed();
+        let (took, ()) = cpu::timed(|| unbounded(&input));
         if took >= floor {
             return (input, took);
         }
@@ -299,9 +296,7 @@ fn sized<I>(
 fn assert_phase_bounded(what: &str, unbounded: Duration, run: impl FnOnce(Clock) -> bool) {
     let deadline = unbounded / 4;
     let bound = unbounded * 3 / 5;
-    let start = Instant::now();
-    let expired = run(Clock::until(start + deadline));
-    let took = start.elapsed();
+    let (took, expired) = cpu::timed(|| run(Clock::until(Instant::now() + deadline)));
     assert!(
         expired,
         "{what}: a deadline at {deadline:?} (unbounded {unbounded:?}) must stop the phase"
@@ -397,10 +392,7 @@ fn size_bv(t: &BvTerm) -> usize {
 fn probe_387(what: &str, nodes: usize, op: fn(Box<BvTerm>, Box<BvTerm>) -> BvTerm) {
     let q = one_assertion(nodes, op);
     assert_eq!(size_bool(&q), nodes, "{what}: the probe's node count");
-    let start = Instant::now();
-    let canon = crate::canon::canonicalize_bool(&q);
-    let canonicalization = start.elapsed();
-    drop(canon);
+    let (canonicalization, ()) = cpu::timed(|| drop(crate::canon::canonicalize_bool(&q)));
     let mut s = Solver::new();
     s.assert(q);
     assert_bounded(what, canonicalization, |t| s.check_with_deadline(t));
@@ -453,9 +445,7 @@ fn deadline_bounds_canonicalization_of_one_concat_chain() {
         // of the whole lowering, which the term-DAG walk now dominates.
         let mut s = Solver::new();
         s.assert(q);
-        let start = Instant::now();
-        assert!(s.lower_clauses() > 0, "the query lowers");
-        let lowering = start.elapsed();
+        let (lowering, ()) = cpu::timed(|| assert!(s.lower_clauses() > 0, "the query lowers"));
         assert_bounded("concat chain, 4096 nodes", lowering, |t| {
             s.check_with_deadline(t)
         });
@@ -707,9 +697,8 @@ fn deadline_bounds_the_sat_clause_load() {
     });
     let deadline = unbounded / 4;
     let bound = unbounded * 3 / 5;
-    let start = Instant::now();
-    let r = SatSolver::new().solve_with_deadline(&f, start + deadline);
-    let took = start.elapsed();
+    let (took, r) =
+        cpu::timed(|| SatSolver::new().solve_with_deadline(&f, Instant::now() + deadline));
     assert!(r.is_none(), "sat load: the deadline must stop the solve");
     assert!(
         took <= bound,
@@ -742,9 +731,8 @@ fn deadline_bounds_the_sat_clause_scan() {
     );
     let mut took = Duration::MAX;
     for _ in 0..3 {
-        let start = Instant::now();
-        let r = SatSolver::new().solve_with_deadline(&f, start);
-        took = took.min(start.elapsed());
+        let (t, r) = cpu::timed(|| SatSolver::new().solve_with_deadline(&f, Instant::now()));
+        took = took.min(t);
         assert!(
             r.is_none(),
             "sat scan: a passed deadline must stop the solve"
@@ -754,4 +742,251 @@ fn deadline_bounds_the_sat_clause_scan() {
         took <= scanning / 4,
         "sat scan: a passed deadline took {took:?}; the scan alone takes {scanning:?}"
     );
+}
+
+// ── #393: the same charges, checked without timing ─────────────────────
+//
+// The tests above compare times, and a generous bound can hide a missing
+// charge. These count clock reads:
+// a phase must charge at least the work its input is known to cost, and a
+// deadline passed at any read must stop it at that read.
+
+/// `run` must charge at least `work` units, and must stop at exactly the
+/// read at which the deadline has passed. `largest` is the largest single
+/// charge: a read forgets what was charged beyond [`STRIDE`], so one read
+/// can stand for up to that much more.
+fn assert_charged(what: &str, work: u64, largest: u64, run: impl Fn(Clock) -> bool) {
+    let far = || Clock::until(Instant::now() + Duration::from_secs(3600));
+    let before = reads::count();
+    assert!(!run(far()), "{what}: an hour must be enough");
+    let total = reads::count() - before;
+    assert!(
+        work >= 8 * STRIDE,
+        "{what}: {work} units are too few to tell"
+    );
+    let covered = (total + 1) * (STRIDE + largest);
+    assert!(
+        covered >= work,
+        "{what}: {total} clock reads cover at most {covered} units, the work is {work}"
+    );
+    for k in [1, total / 2, total] {
+        let before = reads::count();
+        assert!(
+            reads::expiring_at(k, || run(far())),
+            "{what}: a deadline passed at read {k} of {total} must stop it"
+        );
+        assert_eq!(reads::count() - before, k, "{what}: it stops at read {k}");
+    }
+}
+
+/// The sizes of all bitvector subterms of `t`, summed: what sort-checking
+/// each of them costs.
+fn sum_sizes(t: &BoolTerm) -> u64 {
+    fn bv(t: &BvTerm) -> (u64, u64) {
+        match t {
+            BvTerm::Add(a, b) => {
+                let ((na, sa), (nb, sb)) = (bv(a), bv(b));
+                (na + nb + 1, sa + sb + na + nb + 1)
+            }
+            BvTerm::Extract { arg, .. } => {
+                let (n, s) = bv(arg);
+                (n + 1, s + n + 1)
+            }
+            _ => (1, 1),
+        }
+    }
+    match t {
+        BoolTerm::Ne(a, b) => bv(a).1 + bv(b).1,
+        _ => unreachable!("the probe is a disequality"),
+    }
+}
+
+/// Ordering the operands of an add chain formats every prefix of it, so the
+/// pass costs about the sum of the prefix sizes: `n^2 / 8` for `n` nodes.
+// rivet: verifies VER-102
+#[test]
+fn canonicalization_is_charged() {
+    deep(|| {
+        let n = 2048;
+        let q = one_assertion(n, BvTerm::Add);
+        assert_charged("canonicalization", (n * n / 16) as u64, 1, |mut c| {
+            crate::canon::canonicalize_bool_until(&q, &mut c).is_err()
+        });
+    });
+}
+
+// rivet: verifies VER-102
+#[test]
+fn the_dag_walk_is_charged() {
+    deep(|| {
+        let q = one_assertion(2048, BvTerm::Add);
+        assert_charged("dag walk", sum_sizes(&q), 1024, |mut c| {
+            let mut b = crate::dag::DagBuilder::new(true);
+            matches!(b.assert_root_until(&q, &mut c), Err(Ok(_)))
+        });
+    });
+}
+
+/// Each level is charged its operand's sort check and the term it builds,
+/// each at least the operand's size: without either charge the reads cover
+/// half the work. One chain per arm of the rewrite (unary, binary).
+// rivet: verifies VER-102
+#[test]
+fn the_derived_op_rewrite_is_charged() {
+    deep(|| {
+        let var = |i: usize| BvTerm::Var {
+            name: format!("x{i}"),
+            sort: Sort::new(8),
+        };
+        let (levels, wide) = (64, 1024);
+        type Arm = fn(Box<BvTerm>, Box<BvTerm>) -> BvTerm;
+        let arms: [(&str, Arm); 2] = [
+            ("unary rewrite", |a, _| BvTerm::Neg(a)),
+            ("binary rewrite", BvTerm::Rotl),
+        ];
+        for (what, op) in arms {
+            let mut a = (1..wide).fold(var(0), |a, i| BvTerm::Add(Box::new(a), Box::new(var(i))));
+            let size = 2 * wide - 1;
+            for _ in 0..levels {
+                a = op(Box::new(a), Box::new(var(0)));
+            }
+            let q = BoolTerm::Ult(Box::new(a), Box::new(var(0)));
+            // The largest single charge is the last level's term.
+            let largest = (size + 8 * levels) as u64;
+            let before = reads::count();
+            let mut clock = Clock::until(Instant::now() + Duration::from_secs(3600));
+            assert!(crate::lowering::expand_bool_until(&q, &mut clock).is_ok());
+            let total = reads::count() - before;
+            // A read stands for at most STRIDE + largest units; both charges
+            // together are 2 * size a level, one alone (with the growth of
+            // the chain) stays below 1.25 * size.
+            assert!(
+                total * (STRIDE + largest) >= (levels * size * 2) as u64
+                    && total * STRIDE >= (levels * size * 5 / 4) as u64,
+                "{what}: {total} reads for {levels} levels of {size} nodes"
+            );
+            assert_charged(what, (levels * size * 2) as u64, largest, |mut c| {
+                matches!(
+                    crate::lowering::expand_bool_until(&q, &mut c),
+                    Err(crate::lowering::ExpandStop::Expired)
+                )
+            });
+        }
+    });
+}
+
+/// The elimination's four loops: deep boolean nodes, deep bitvector nodes,
+/// pairs of reads of distinct arrays, pairs of calls of distinct functions.
+// rivet: verifies VER-102
+#[test]
+fn the_sliver_elimination_is_charged() {
+    deep(|| {
+        let v = |n: &str, i: usize| ext_var(&format!("{n}{i}"), 8);
+        let bools: Vec<_> = (0..64)
+            .map(|i| {
+                (0..1000).fold(ExtBoolTerm::Eq(v("a", i), v("b", i)), |t, _| {
+                    ExtBoolTerm::Not(Box::new(t))
+                })
+            })
+            .collect();
+        assert_charged("sliver boolean walk", 64_000, 1, |mut c| {
+            eliminate(&bools, &mut c)
+        });
+        let bvs: Vec<_> = (0..64)
+            .map(|i| {
+                let t = (0..1000).fold(v("a", i), |t, _| ExtBvTerm::Op(Box::new(ExtOp::Not(t))));
+                ExtBoolTerm::Eq(t, v("b", i))
+            })
+            .collect();
+        assert_charged("sliver bitvector walk", 64_000, 1, |mut c| {
+            eliminate(&bvs, &mut c)
+        });
+        let k = 1024;
+        let pairs = (k * (k - 1) / 2) as u64;
+        let selects: Vec<_> = (0..k)
+            .map(|i| {
+                let read = ExtBvTerm::Select {
+                    array: Box::new(ArrayTerm::Var {
+                        name: format!("m{i}"),
+                    }),
+                    index: Box::new(ext_var(&format!("r{i}"), 32)),
+                };
+                ExtBoolTerm::Eq(read, v("v", i))
+            })
+            .collect();
+        assert_charged("array congruence", pairs, 1, |mut c| {
+            eliminate(&selects, &mut c)
+        });
+        let calls: Vec<_> = (0..k)
+            .map(|i| {
+                let call = ExtBvTerm::PureCall {
+                    name: format!("f{i}"),
+                    args: vec![v("p", i)],
+                    sort: Sort::new(8),
+                };
+                ExtBoolTerm::Eq(call, v("v", i))
+            })
+            .collect();
+        assert_charged("call congruence", pairs, 1, |mut c| {
+            eliminate(&calls, &mut c)
+        });
+    });
+}
+
+/// The SAT solver scans every clause for its variables, then loads every
+/// clause: one unit each, so `2k` for `k` clauses.
+// rivet: verifies VER-102
+#[test]
+fn the_sat_clause_scan_and_load_are_charged() {
+    let k = 65_536;
+    let f = wide_negative_cnf(k);
+    assert_charged("sat scan and load", 2 * k as u64, 1, |mut c| {
+        crate::sat::SatSolver::new()
+            .solve_with_clock(&f, &mut c)
+            .is_none()
+    });
+}
+
+/// Through the public call: wherever the deadline passes, the answer is
+/// `Unknown`, and no clock read follows.
+// rivet: verifies VER-102
+#[test]
+fn a_deadline_passed_at_any_read_is_unknown() {
+    deep(|| {
+        let mut add = Solver::new();
+        add.assert(one_assertion(1024, BvTerm::Add));
+        let mut concat = Solver::new();
+        // `extract` keeps every level at width 1.
+        concat.assert(one_assertion(1024, |a, b| BvTerm::Extract {
+            hi: 0,
+            lo: 0,
+            arg: Box::new(BvTerm::Concat(a, b)),
+        }));
+        let queries = [
+            ("add chain", add),
+            ("concat chain", concat),
+            ("mul chain", mul_chain(10)),
+        ];
+        for (what, s) in queries {
+            let before = reads::count();
+            assert!(matches!(
+                s.check_with_deadline(3_600_000),
+                CheckResult::Unsat(_)
+            ));
+            let total = reads::count() - before;
+            assert!(total >= 8, "{what}: {total} reads are too few to tell");
+            for k in (1..=total)
+                .step_by((total as usize / 16).max(1))
+                .chain([total])
+            {
+                let before = reads::count();
+                let r = reads::expiring_at(k, || s.check_with_deadline(3_600_000));
+                assert!(
+                    matches!(r, CheckResult::Unknown),
+                    "{what}: a deadline passed at read {k} of {total} must be Unknown"
+                );
+                assert_eq!(reads::count() - before, k, "{what}: stops at read {k}");
+            }
+        }
+    });
 }

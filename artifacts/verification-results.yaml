@@ -3923,6 +3923,32 @@ artifacts:
       - type: part-of-execution
         target: VE-089
 
+  - id: VE-090
+    type: verification-execution
+    title: "Deadline tests in CPU time and clock charges by counting reads (VER-102, #393): planted overruns, paused process, debug and release runs"
+    status: implemented
+    fields:
+      environment: macOS arm64, rustc 1.100.0, debug and release builds, nice -n 19
+      executor: local
+      timestamp: 2026-12-18 20:16:34+00:00
+      version: f0cce4a + fix/393-deadline-tests-release
+    links:
+      - type: traces-to
+        target: TR-102
+
+  - id: VV-168
+    type: verification-verdict
+    title: "VER-102 fail after #393: the stated slack does not hold for large 64-bit multiplications at late deadlines (#394), which no deadline test covers"
+    status: implemented
+    fields:
+      evidence: "Debug build, all 343 library tests passed at load 9. Release build, deadline and charge tests: 5 of 5 runs passed at load 10 to 12. The timing tests make one strict run each and measure CPU time. Controls, release, 14 timing tests, two rounds each: an overrun of 145 ms planted in the bounded run fails 8 and 10, one of 1 s fails 13 and 13; with the process paused 150 ms at a time (68 and 84 pauses, load 15 to 18) none fail. Count tests: each of 43 clock charges was disabled on its own; 12 were caught and 31 were not, which issue #395 tracks. Not run yet: CPU time on the Linux CI runners. Verdict fail because of #394: large 64-bit multiplications return seconds after the deadline, and none of these tests covers that."
+      verdict: fail
+    links:
+      - type: result-of
+        target: VER-102
+      - type: part-of-execution
+        target: VE-090
+
   - id: VE-091
     type: verification-execution
     title: "Joined-log run (VER-105): cli_verus_multi, the verus unit tests and the full workspace suite on the v0.39.1 tree"

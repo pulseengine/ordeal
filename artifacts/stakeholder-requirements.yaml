@@ -84,3 +84,33 @@ artifacts:
     fields:
       priority: should
       source: loom#246
+
+  - id: STK-006
+    type: stakeholder-req
+    title: A host without WASI can call ordeal directly and gets the answer together with its evidence
+    status: draft
+    release: v0.41.0
+    description: "Goal of v0.41.0. A program that embeds ordeal as WebAssembly without a WASI host (first user: synth) passes a query as text and gets the verdict with its model or certificate. In the release: TR-100 (#357). Moved here from v0.40.0 by the owner on 2026-12-23 (decision ordeal-plan-1223): the time limits come first. Not planned for a release yet: #308, #285, #286, #287, #193, #194. Set to verified as the last step before the tag, with the evidence."
+    tags: [release-goal]
+    fields:
+      priority: must
+      source: pulseengine/ordeal#357
+    links:
+      - type: traces-to
+        target: TR-100
+
+  - id: STK-007
+    type: stakeholder-req
+    title: A time limit that a caller sets for a check really holds, also inside the trusted kernel
+    status: draft
+    release: v0.40.0
+    description: "Goal of v0.40.0. A program that calls ordeal with a deadline (first user: loom) gets an answer within the deadline plus a stated slack, also when the time runs out inside a pass of the trusted kernel. In the release: TR-105 (#394) and TR-106 (#393). Owner decision of 2026-12-23 (ordeal-plan-1223): time limits first, the entry point without WASI (STK-006, TR-100) moves to v0.41.0. Set to verified as the last step before the tag, with the evidence."
+    tags: [release-goal]
+    fields:
+      priority: must
+      source: pulseengine/ordeal#394
+    links:
+      - type: traces-to
+        target: TR-105
+      - type: traces-to
+        target: TR-106
