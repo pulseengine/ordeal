@@ -1349,11 +1349,11 @@ fn run_verus(args: &[String]) -> ExitCode {
                     }
                 }
                 // Verus posed the obligation as `premises AND NOT goal`, so a
-                // model means the lemma does NOT hold as stated.
+                // model means that the block alone does not show the lemma.
                 Some(CheckResult::Sat(_)) => {
                     if text {
                         println!(
-                            "SAT    {who}  — obligation does NOT hold (counterexample exists)"
+                            "SAT    {who}  — obligation NOT proved (its bit-vector block has a counterexample)"
                         );
                     }
                     records.push((who.clone(), "sat", 0));

@@ -369,7 +369,7 @@ impl Solver {
     /// more root and the DAG query is prepared again.
     pub fn assert(&mut self, term: BoolTerm) {
         if let Some(shared) = &mut self.shared {
-            let sorted = validate_bool(&term);
+            let sorted = eval::check_bool_sorts(&term);
             let imported = shared.assert_tree(&term).map_err(|e| match e {
                 crate::shared::DagError::Sort { error, .. } => error,
                 crate::shared::DagError::NameWidth { first, second, .. } => {
@@ -702,7 +702,7 @@ impl Solver {
             };
         }
         for a in &self.assertions {
-            validate_bool(a)?;
+            eval::check_bool_sorts(a)?;
         }
         // Defence in depth since TR-073: the trusted flattener refuses a
         // name at two widths itself (`FlatError::NameWidth`, the F2 shape
@@ -1964,38 +1964,6 @@ mod width_guard {
     }
 }
 
-/// Sort-check a boolean term without needing variable bindings.
-fn validate_bool(term: &BoolTerm) -> Result<(), EvalError> {
-    let pair = |a: &BvTerm, b: &BvTerm| -> Result<(), EvalError> {
-        let (wa, wb) = (eval::bv_sort(a)?.width, eval::bv_sort(b)?.width);
-        if wa == wb {
-            Ok(())
-        } else {
-            Err(EvalError::WidthMismatch {
-                left: wa,
-                right: wb,
-            })
-        }
-    };
-    match term {
-        BoolTerm::Eq(a, b)
-        | BoolTerm::Ne(a, b)
-        | BoolTerm::Ult(a, b)
-        | BoolTerm::Ule(a, b)
-        | BoolTerm::Ugt(a, b)
-        | BoolTerm::Uge(a, b)
-        | BoolTerm::Slt(a, b)
-        | BoolTerm::Sle(a, b)
-        | BoolTerm::Sgt(a, b)
-        | BoolTerm::Sge(a, b) => pair(a, b),
-        BoolTerm::Not(t) => validate_bool(t),
-        BoolTerm::And(a, b) | BoolTerm::Or(a, b) => {
-            validate_bool(a)?;
-            validate_bool(b)
-        }
-    }
-}
-
 /// Walk every `Var` under a boolean term, demanding one width per name
 /// across the whole assertion set (see [`Solver::validate`]). A conflict
 /// reports the two widths as a [`EvalError::WidthMismatch`].
@@ -2946,6 +2914,43 @@ mod tests {
     /// after), and a variable first created inside the second operand —
     /// are the parent's and the builder's, not the rule's;
     /// `derived_nodes_can_renumber_the_cnf` pins one of them.
+    /// The sort check saw neither of these: the first panicked in the
+    /// encoder, the second asked for a 4-billion-bit term.
+    // rivet: verifies VER-111
+    #[test]
+    fn an_ill_sorted_condition_or_a_huge_extension_is_unknown() {
+        let v = |n: &str, w| {
+            Box::new(BvTerm::Var {
+                name: n.into(),
+                sort: Sort::new(w),
+            })
+        };
+        let ite = |cond| {
+            BoolTerm::Eq(
+                Box::new(BvTerm::Ite {
+                    cond: Box::new(cond),
+                    then_: v("x", 8),
+                    else_: v("y", 8),
+                }),
+                v("z", 8),
+            )
+        };
+        let cond = BoolTerm::Ult(v("p", 16), v("q", 8));
+        let by = u32::MAX;
+        let arg = || v("x", 8);
+        for q in [
+            ite(cond.clone()),
+            ite(BoolTerm::Not(Box::new(cond))),
+            BoolTerm::Eq(Box::new(BvTerm::ZeroExt { by, arg: arg() }), v("y", 7)),
+            BoolTerm::Eq(Box::new(BvTerm::SignExt { by, arg: arg() }), v("y", 7)),
+        ] {
+            let mut s = Solver::new();
+            s.assert(q.clone());
+            assert!(s.validate().is_err(), "{q:?}");
+            assert!(matches!(s.check(), CheckResult::Unknown), "{q:?}");
+        }
+    }
+
     #[test]
     fn derived_nodes_lower_to_the_rewrite_cnf_when_operands_come_first() {
         for &w in &[5u32, 8, 12, 32] {

@@ -28,7 +28,7 @@ while read -r sha; do
   body="$(git log -1 --format=%B "$sha")"
   if printf '%s\n' "$body" | grep -qE '^Trace:[[:space:]]*skip' \
      && printf '%s\n' "$body" | grep -qE '^(Implements|Verifies):'; then
-    echo "FAIL  $(git log -1 --format='%h %s' "$sha"): 'Trace: skip' cancels its Implements/Verifies trailers"
+    echo "FAIL  $(git log -1 --format=%h "$sha"): 'Trace: skip' cancels its Implements/Verifies trailers"
     fail=1
   fi
 done < <(git rev-list "$RANGE")

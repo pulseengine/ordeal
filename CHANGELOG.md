@@ -7,14 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Security
-
-- CI and the release workflow run the wasm component checks on wasmtime
-  51.0.2 instead of 51.0.0, which is affected by RUSTSEC-2026-0691, -0692
-  and -0693. No ordeal crate, binary or component contains wasmtime; if you
-  run the components yourself, use a patched wasmtime (48.0.12, 50.0.5 or
-  51.0.2).
-
 ### Tests
 
 - The deadline charges are checked by counting clock reads instead of timing
@@ -29,6 +21,99 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `Solver::check_with_deadline` states that large multiplications overrun
   the deadline by seconds (#394). v0.39.0 documented at most 230 ms.
+
+## [0.39.3] - 2026-12-25
+
+v0.39.2 was tagged but never released; use v0.39.3.
+
+**`ordeal check` could give a wrong answer, `unsat` or `sat`, because it
+read an SMT-LIB script differently from the standard.** A wrong `unsat`
+came with a certificate. The text reader did not end a word at a quote or a
+bar. In `(set-info :k")(assert (= #b0 #b1))(set-info :j")` the middle
+command is part of a string; the reader ran it. The other way round, it
+could take a real `assert` for part of a string and leave it out. The
+certificate is for the query as the reader understood it, so re-checking it
+does not find the mistake.
+
+You are affected if you give ordeal SMT-LIB text (`ordeal check`,
+`ordeal verus`, `ordeal::smtlib`) and
+
+- you use v0.37.0 to v0.39.1, and in the text a `"` or `|` directly follows
+  another word; or
+- you use v0.4.1 to v0.36.1, and the text has a string with a bracket, a
+  semicolon or a bar in it. These versions did not know strings at all. The
+  entry for v0.37.0 below says only that such scripts were refused; that was
+  incomplete.
+
+Programs that build queries with the Rust types are not affected.
+
+What to do: update, and run the check again for text you did not write or
+print yourself. `ordeal check FILE --cert-out OUT --echo` stores the query
+as ordeal read it, to compare with the file.
+
+Falsification: this release is wrong if ordeal reads an SMT-LIB script as
+a different list of commands than the standard's rules for words give.
+
+### Fixed
+
+- `ordeal verus` picks the obligation out of a log command by command, with
+  the same rules as `ordeal check`. It went line by line, so a block inside
+  a string, a quoted symbol or after `(exit)` counted as one (a wrong
+  `unsat`), and an `assert` on the same line as a `set-option` was dropped (a
+  wrong `sat`). A log that is not well-formed SMT-LIB is now refused.
+- A word ends at the first character that cannot be part of one (SMT-LIB
+  2.6, section 3.1), so also at `"` and `|`.
+- An `ite` whose condition compares two different widths, and an extension
+  by nearly 2^32 bits, are sort errors and the answer is `Unknown`. The
+  first panicked, the second asked for gigabytes of memory. A `TermDag`
+  refused both before.
+
+### Changed
+
+- The text reader refuses, with a parse error, characters SMT-LIB does not
+  have outside strings, quoted symbols and comments (for example a
+  no-break space, a form feed or an apostrophe), and a carriage return
+  inside a comment that is not part of a line end. Before, some of these
+  were read as white space or as part of a word.
+- It also refuses words SMT-LIB does not have (`#` that does not start a
+  `#x...` or `#b...` literal, `:` inside a word) and `check-sat`,
+  `set-info`, `set-option`, `set-logic`, `get-info`, `get-model`,
+  `get-value` and `exit` with arguments SMT-LIB does not give them. They were
+  read past, and Z3 reads some of them differently: `#|` starts a comment
+  there, and arguments of `check-sat` are assumptions.
+- `ordeal verus` refuses a log whose prelude gives a name of the bit-vector
+  block another meaning, and prints "obligation NOT proved (its bit-vector
+  block has a counterexample)" instead of "does NOT hold": assertions of the
+  log before the block are not used, as before.
+
+## [0.39.1] - 2026-12-23
+
+**Check results that came from joined Verus logs again: `ordeal verus` read
+only one obligation in a log and could report success although another one
+was false.** All versions from v0.12.0 to v0.39.0 are affected. Verus
+0.2026.02.15 writes one file per obligation, so only logs that somebody
+joined can hold more than one. The rest of this release is CI only. The
+crates' API is unchanged.
+
+Falsification: this release is wrong if `ordeal verus` exits 0 for a file
+that holds a by(bit_vector) obligation that is false, or if it refuses a
+log that Verus wrote with a single obligation.
+
+### Fixed
+
+- Check results that came from joined Verus logs again: `ordeal verus` and
+  `verus::extract` read only one obligation in a log, so a false one
+  next to it was not reported (since v0.12.0). A log with more than one
+  obligation is now refused, with exit code 1. Verus 0.2026.02.15 writes one
+  file per obligation; its logs are read as before.
+
+### Security
+
+- CI and the release workflow run the wasm component checks on wasmtime
+  51.0.2 instead of 51.0.0, which is affected by RUSTSEC-2026-0691, -0692
+  and -0693. No ordeal crate, binary or component contains wasmtime; if you
+  run the components yourself, use a patched wasmtime (48.0.12, 50.0.5 or
+  51.0.2).
 
 ## [0.39.0] - 2026-12-17
 
@@ -2808,7 +2893,9 @@ Z3 on the same query.
   - Minimal CLI printing the version and roadmap status notice.
   - Documentation: README, ARCHITECTURE, ROADMAP, AGENTS, CLAUDE.
 
-[Unreleased]: https://github.com/pulseengine/ordeal/compare/v0.39.0...HEAD
+[Unreleased]: https://github.com/pulseengine/ordeal/compare/v0.39.3...HEAD
+[0.39.3]: https://github.com/pulseengine/ordeal/releases/tag/v0.39.3
+[0.39.1]: https://github.com/pulseengine/ordeal/releases/tag/v0.39.1
 [0.39.0]: https://github.com/pulseengine/ordeal/releases/tag/v0.39.0
 [0.38.2]: https://github.com/pulseengine/ordeal/releases/tag/v0.38.2
 [0.38.1]: https://github.com/pulseengine/ordeal/releases/tag/v0.38.1

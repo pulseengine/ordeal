@@ -2511,3 +2511,73 @@ artifacts:
         target: SEAM-LOOM-ORDEAL-001
       - type: derives-from
         target: SYS-006
+
+  - id: TR-107
+    type: sw-req
+    title: ordeal verus refuses a log that holds more than one obligation
+    status: verified
+    release: v0.39.1
+    description: "ordeal verus and verus::extract read only one obligation in a log, from v0.12.0 to v0.39.0. In a log with several, an obligation that is false was not reported. Requirement: a log with more than one by(bit_vector) obligation is refused with an error that says so, ordeal verus counts it as failed and exits 1, and a log with exactly one is decided as before. No VerusError value is added, so the enum stays compatible in a patch release."
+    tags: [verus, front-end, soundness, release-goal]
+    fields:
+      effect: behaviour
+      priority: must
+      req-type: functional
+      verification-criteria: "cli_verus_multi passes: two obligations in either order and two check-sats under one marker are refused with exit code 1; a single false obligation exits 1 and a single true one exits 0; the verus unit tests over gale's fixtures still pass."
+    links:
+      - type: derives-from
+        target: SYS-006
+      - type: allocated-to
+        target: ARC-001
+
+  - id: TR-109
+    type: sw-req
+    title: The SMT-LIB reader ends a word where the standard does and refuses characters it does not have
+    status: verified
+    release: v0.39.3
+    description: "The reader ended a bare word only at white space, a parenthesis or a semicolon, so a string literal or a quoted symbol directly after a word was read as part of the word. Commands in it were run, and real commands could be taken for part of a string: a satisfiable script could answer unsat, with a certificate for the query as misread, and an unsatisfiable one sat. Requirement: a word ends at the first character that cannot be part of one (SMT-LIB 2.6 section 3.1); any character the standard does not have outside strings, quoted symbols and comments is a parse error, and so is a lone carriage return inside a comment. Queries built through the Rust interface are not affected."
+    tags: [smtlib, front-end, soundness, release-goal]
+    fields:
+      effect: behaviour
+      priority: must
+      req-type: functional
+      verification-criteria: Both reproducer scripts are sat; the listed characters are parse errors; on 10^4 generated word-split scripts no assertion list differs from Z3's and no script Z3 refuses is accepted; the planted old rule makes that run red.
+    links:
+      - type: derives-from
+        target: SYS-006
+      - type: allocated-to
+        target: ARC-001
+
+  - id: TR-111
+    type: sw-req
+    title: An ill-sorted ite condition and an extension past 128 bits are sort errors
+    status: implemented
+    release: v0.39.3
+    description: "The sort check did not look at the condition of an ite and added the width of an extension without checking for overflow. A condition that compares two widths panicked in the encoder, and an extension by nearly 2^32 bits asked for gigabytes of memory; a deadline did not stop it. No answer was wrong. Requirement: Solver::validate reports both as an error and every check answers Unknown."
+    tags: [robustness]
+    fields:
+      effect: behaviour
+      priority: must
+      req-type: functional
+      verification-criteria: an_ill_sorted_condition_or_a_huge_extension_is_unknown passes; it panics on v0.39.1.
+    links:
+      - type: derives-from
+        target: SYS-006
+
+  - id: TR-113
+    type: sw-req
+    title: ordeal verus finds the obligation in a log by the reader's own rules
+    status: implemented
+    release: v0.39.3
+    description: "ordeal verus cut the bitvector block out of a Verus log line by line. A block that stood inside a string, a quoted symbol or after exit was taken for the obligation, so a log without that obligation could answer unsat with a certificate; an assert on the same line as a set-option was dropped, so an unsatisfiable obligation could answer sat. The part before the block was dropped without a look at the names it introduces, so a declared zero_extend gave the block another meaning in Z3 than in ordeal. Requirement: the block, its one check-sat and the spin-off comment are found with the word rules of TR-109, on whole commands up to the first exit; a log that is not well-formed is refused, and so is one whose dropped part introduces the name of an indexed operator or a name the block declares again. The verdicts for logs that Verus writes do not change."
+    tags: [smtlib, verus, soundness]
+    fields:
+      effect: behaviour
+      priority: must
+      req-type: functional
+      verification-criteria: The crafted logs (block in a string, in a quoted symbol, after exit; marker in a string; a second check-sat with a space) are refused; an assert that shares a line with a set-option is kept; the real Verus logs give the same output as v0.39.1.
+    links:
+      - type: derives-from
+        target: SYS-006
+      - type: allocated-to
+        target: ARC-001

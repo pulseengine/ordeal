@@ -3948,3 +3948,96 @@ artifacts:
         target: VER-102
       - type: part-of-execution
         target: VE-090
+
+  - id: VE-091
+    type: verification-execution
+    title: "Joined-log run (VER-105): cli_verus_multi, the verus unit tests and the full workspace suite on the v0.39.1 tree"
+    status: implemented
+    fields:
+      environment: macOS arm64, rustc 1.100.0, nice -n 19
+      executor: local
+      timestamp: 2026-12-23 08:17:00+00:00
+      version: fa270e1 + version bump 0.39.1
+    links:
+      - type: traces-to
+        target: TR-107
+
+  - id: VV-169
+    type: verification-verdict
+    title: "VER-105 pass: a log with more than one obligation is refused, one obligation is decided as before"
+    status: implemented
+    fields:
+      evidence: "cli_verus_multi: 2 passed; verus unit tests: 8 passed; cargo test --locked --workspace --no-fail-fast: 468 passed, 0 failed, 8 ignored; the refusal test failed before the fix"
+      verdict: pass
+    links:
+      - type: result-of
+        target: VER-105
+      - type: part-of-execution
+        target: VE-091
+
+  - id: VE-092
+    type: verification-execution
+    title: Full workspace test run of the v0.39.2 commit
+    status: implemented
+    fields:
+      environment: macOS arm64, rustc 1.100.0, nice -n 19
+      executor: local
+      timestamp: 2026-12-24 19:01:11+00:00
+      version: 0a3a041
+    links:
+      - type: traces-to
+        target: TR-111
+
+  - id: VV-170
+    type: verification-verdict
+    title: "VER-111 pass: ill-sorted conditions and huge extensions are Unknown"
+    status: implemented
+    fields:
+      evidence: "cargo test --all --release --no-fail-fast on 0a3a041: 471 passed, 0 failed, 8 ignored in 22 test binaries, exit 0. an_ill_sorted_condition_or_a_huge_extension_is_unknown is among the passed. Negative control: the test panics on v0.39.1, as VER-111 records."
+      verdict: pass
+    links:
+      - type: result-of
+        target: VER-111
+      - type: part-of-execution
+        target: VE-092
+
+  - id: VE-093
+    type: verification-execution
+    title: Final test runs of v0.39.2, default build and Z3 + CaDiCaL
+    status: implemented
+    fields:
+      environment: macOS arm64, rustc 1.100.0, Z3 5.5.0, nice -n 19
+      executor: local
+      timestamp: 2026-12-24 23:37:00+00:00
+      version: e891738
+    links:
+      - type: traces-to
+        target: TR-109
+      - type: traces-to
+        target: TR-113
+
+  - id: VV-171
+    type: verification-verdict
+    title: "VER-109 pass: words end where SMT-LIB ends them"
+    status: implemented
+    fields:
+      evidence: "e891738: cargo test --all --release --no-fail-fast 476 passed, 0 failed, 8 ignored in 22 test binaries; with the features oracle cadical cert-bundle 566 passed, 0 failed, 10 ignored; both exit 0. Word-split comparison with the Z3 reader, 10000 scripts: 5601 compared, 0 differ; both refuse 4256; ordeal refuses 143 that Z3 accepts; ordeal accepts none that Z3 refuses. Negative control WordKeepsQuote: 14 differ and the test turns red."
+      verdict: pass
+    links:
+      - type: result-of
+        target: VER-109
+      - type: part-of-execution
+        target: VE-093
+
+  - id: VV-172
+    type: verification-verdict
+    title: "VER-113 pass: ordeal verus takes only the obligation of the log"
+    status: implemented
+    fields:
+      evidence: "e891738: the runs of VE-093; the three tests of VER-113 and the tests on the real Verus logs are among the passed. Each of the three was red before its change. By hand: 10002 random logs that introduce names before the block, compared with Z3 5.5.0: both decided 8814, 0 differ."
+      verdict: pass
+    links:
+      - type: result-of
+        target: VER-113
+      - type: part-of-execution
+        target: VE-093
