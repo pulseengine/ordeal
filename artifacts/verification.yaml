@@ -2015,7 +2015,7 @@ artifacts:
   - id: VER-109
     type: sw-verification
     title: "Words end where SMT-LIB ends them: unit tests and a word-split comparison with Z3 (TR-109)"
-    status: implemented
+    status: verified
     release: v0.39.2
     description: "crates/ordeal/src/smtlib.rs: a_word_ends_at_a_quote_or_a_bar and a_character_smt_lib_does_not_have_is_a_parse_error, both red on v0.39.1. crates/ordeal/src/oracle_front.rs: front_leg_agrees_on_generated_scripts also runs check_word_splitting, 10^4 scripts compared with Z3's own reader, and the WordKeepsQuote mutation, which must turn it red."
     tags: [smtlib, front-end, oracle, differential, negative-control]
