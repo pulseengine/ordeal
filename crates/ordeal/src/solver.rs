@@ -2912,6 +2912,7 @@ mod tests {
     /// `derived_nodes_can_renumber_the_cnf` pins one of them.
     /// The sort check saw neither of these: the first panicked in the
     /// encoder, the second asked for a 4-billion-bit term.
+    // rivet: verifies VER-111
     #[test]
     fn an_ill_sorted_condition_or_a_huge_extension_is_unknown() {
         let v = |n: &str, w| {

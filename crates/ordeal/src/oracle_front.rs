@@ -947,7 +947,7 @@ mod tests {
         )
     }
 
-    /// Where a word ends (v0.39.2): the reader and Z3 split the same text
+    /// Where a word ends (v0.39.3): the reader and Z3 split the same text
     /// into the same commands, and a reader that runs a word on over a quote
     /// is caught.
     fn check_word_splitting(seed: u64, n: usize) {

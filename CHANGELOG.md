@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.39.2] - 2026-12-25
+## [0.39.3] - 2026-12-25
+
+v0.39.2 was tagged but never released; use v0.39.3.
 
 **`ordeal check` could give a wrong answer, `unsat` or `sat`, because it
 read an SMT-LIB script differently from the standard.** A wrong `unsat`
@@ -2876,8 +2878,8 @@ Z3 on the same query.
   - Minimal CLI printing the version and roadmap status notice.
   - Documentation: README, ARCHITECTURE, ROADMAP, AGENTS, CLAUDE.
 
-[Unreleased]: https://github.com/pulseengine/ordeal/compare/v0.39.2...HEAD
-[0.39.2]: https://github.com/pulseengine/ordeal/releases/tag/v0.39.2
+[Unreleased]: https://github.com/pulseengine/ordeal/compare/v0.39.3...HEAD
+[0.39.3]: https://github.com/pulseengine/ordeal/releases/tag/v0.39.3
 [0.39.1]: https://github.com/pulseengine/ordeal/releases/tag/v0.39.1
 [0.39.0]: https://github.com/pulseengine/ordeal/releases/tag/v0.39.0
 [0.38.2]: https://github.com/pulseengine/ordeal/releases/tag/v0.38.2

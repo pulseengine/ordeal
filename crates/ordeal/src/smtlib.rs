@@ -93,7 +93,7 @@ pub(crate) enum Mutation {
     ChainEqDropLast,
     /// `=>` left-associated instead of right-associated.
     ImpliesLeftAssoc,
-    /// The reader before v0.39.2: a word runs on over a quote or a bar
+    /// The reader before v0.39.3: a word runs on over a quote or a bar
     /// instead of ending there, and neither words nor command shapes are
     /// checked.
     WordKeepsQuote,
