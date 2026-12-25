@@ -839,6 +839,135 @@ mod tests {
         assert!(tally.passes(), "{}", tally.report());
     }
 
+    /// Text built to be split differently by two readers: strings, quoted
+    /// symbols, comments and words with and without white space between them,
+    /// commands inside strings and comments, line ends, and characters
+    /// SMT-LIB does not have. Every `assert` names its own constant, so a
+    /// command one side reads and the other does not is always a difference.
+    fn gen_word_split_text(seed: u64, n: usize) -> Vec<String> {
+        const NAMES: usize = 12;
+        const TEXT: &[&str] = &[
+            "a",
+            "b:",
+            "(",
+            ")",
+            " ",
+            ";",
+            "\n",
+            "\r\n",
+            "\t",
+            "#x0",
+            "é",
+            "'",
+            ",",
+            "say",
+            "(check-sat)",
+            ")(",
+            "0",
+        ];
+        const RAW: &[&str] = &[
+            "\"", "\"\"", "|", ";", "\n", "\r", "\r\n", " ", "\t", "(", ")", "a", ":b", "7",
+            "\u{a0}", "\u{b}", "\u{c}", "é", "'", ",", "\\", "`", "{", "\u{2028}", "\u{85}", "#",
+            ":", "#x", "#b", "#|", "|#", "#||", "||#",
+        ];
+        let mut rng = XorShift64::new(seed);
+        let mut below = move |k: usize| (rng.next() % k as u64) as usize;
+        let mut out = Vec::with_capacity(n);
+        for _ in 0..n {
+            let mut s = String::from("(set-logic QF_BV)\n");
+            for i in 0..NAMES {
+                let _ = writeln!(s, "(declare-const p{i} Bool)");
+            }
+            let mut next = 0;
+            // An assert of the next constant; also used as text.
+            let mut assert = |below: &mut dyn FnMut(usize) -> usize| {
+                let i = next % NAMES;
+                next += 1;
+                match below(6) {
+                    0 => format!("(assert|p{i}|)"),
+                    1 => format!("(assert(not|p{i}|))"),
+                    2 => format!("(assert (or|p{i}||p{i}|))"),
+                    3 => format!("(assert (and p{i}|p{i}|))"),
+                    _ => format!("(assert p{i})"),
+                }
+            };
+            for _ in 0..2 + below(6) {
+                match below(8) {
+                    0 | 1 => s += &assert(&mut below),
+                    2 => {
+                        // A comment, its end being the only way out of it.
+                        s += ["; ", ";", ";; \"", "; |"][below(4)];
+                        s += &assert(&mut below);
+                        s += ["\n", "\r\n", "\n\n"][below(3)];
+                    }
+                    k => {
+                        // An attribute with a string or a quoted symbol, glued
+                        // to the keyword or not.
+                        // Z3 reads `#| … |#` as a comment; SMT-LIB has no such
+                        // word, so ordeal must refuse it.
+                        let (open, close) = match (k, below(4)) {
+                            (..6, _) => ("\"", "\""),
+                            (_, 0) => ("#|", "|#"),
+                            _ => ("|", "|"),
+                        };
+                        s += "(set-info :k";
+                        s += ["", "", " ", "\t", "\n"][below(5)];
+                        s += open;
+                        for _ in 0..below(4) {
+                            if below(3) == 0 {
+                                s += &assert(&mut below).replace('|', "");
+                            } else if k < 6 && below(5) == 0 {
+                                s += "\"\"";
+                            } else {
+                                s += TEXT[below(TEXT.len())];
+                            }
+                        }
+                        s += close;
+                        s += ")";
+                    }
+                }
+                if below(12) == 0 {
+                    s += RAW[below(RAW.len())];
+                }
+                s += ["", "", "\n", " "][below(4)];
+            }
+            s += "\n(check-sat)\n";
+            out.push(s);
+        }
+        out
+    }
+
+    fn word_split_run(seed: u64, n: usize) -> FrontTally {
+        let scripts = gen_word_split_text(seed, n);
+        run_front_leg(
+            scripts
+                .iter()
+                .enumerate()
+                .map(|(i, s)| (format!("split#{i} {s:?}"), s.as_str())),
+        )
+    }
+
+    /// Where a word ends (v0.39.2): the reader and Z3 split the same text
+    /// into the same commands, and a reader that runs a word on over a quote
+    /// is caught.
+    fn check_word_splitting(seed: u64, n: usize) {
+        let tally = word_split_run(seed, n);
+        eprintln!(
+            "{n} generated word-split scripts (seed {seed:#x}): {}",
+            tally.summary()
+        );
+        assert!(tally.passes(), "{}", tally.report());
+        assert!(
+            tally.compared() > n / 2,
+            "too few compared: {}",
+            tally.summary()
+        );
+        let _armed = Armed::arm(Mutation::WordKeepsQuote);
+        let control = word_split_run(seed, 5_000);
+        eprintln!("control WordKeepsQuote: {}", control.summary());
+        assert!(control.disagree > 0, "{}", control.summary());
+    }
+
     fn generated_run(seed: u64, n: usize) {
         let t = Instant::now();
         let scripts = gen_smtlib_text(seed, n);
@@ -875,6 +1004,7 @@ mod tests {
     #[test]
     fn front_leg_agrees_on_generated_scripts() {
         generated_run(GEN_SEED, GEN_COUNT);
+        check_word_splitting(GEN_SEED, GEN_COUNT);
     }
 
     /// The 10^5 run, another seed: nightly only (nightly-exhaustive.yml).
@@ -882,6 +1012,7 @@ mod tests {
     #[ignore = "10^5 scripts, minutes: nightly-exhaustive.yml"]
     fn front_leg_agrees_on_1e5_generated_scripts() {
         generated_run(0x0281_E0F1, 100_000);
+        check_word_splitting(0x0281_E0F1, 100_000);
     }
 
     /// The generator reaches every piece of syntax it is there for.

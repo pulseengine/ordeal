@@ -70,6 +70,7 @@
 use crate::eval::bv_sort;
 use crate::{BoolTerm, BvTerm, CheckResult, Solver, Sort};
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 
 // ─── Negative-control mutation hooks (#281 E0, test-only) ────────────────────
 //
@@ -92,6 +93,10 @@ pub(crate) enum Mutation {
     ChainEqDropLast,
     /// `=>` left-associated instead of right-associated.
     ImpliesLeftAssoc,
+    /// The reader before v0.39.2: a word runs on over a quote or a bar
+    /// instead of ending there, and neither words nor command shapes are
+    /// checked.
+    WordKeepsQuote,
 }
 
 #[cfg(all(test, feature = "oracle"))]
@@ -253,13 +258,17 @@ const RESERVED_WORDS: &[&str] = &[
     "set-option",
 ];
 
+/// A character of a simple symbol (SMT-LIB 2.6 section 3.1).
+fn is_simple_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "~!@$%^&*_-+=<>.?/".contains(c)
+}
+
 /// Whether `s` is an SMT-LIB 2.6 §3.1 simple symbol: a non-empty sequence
 /// of letters, digits and `~ ! @ $ % ^ & * _ - + = < > . ? /` that does not
 /// start with a digit and is not a reserved word.
 pub fn is_simple_symbol(s: &str) -> bool {
-    let simple_char = |c: char| c.is_ascii_alphanumeric() || "~!@$%^&*_-+=<>.?/".contains(c);
     s.chars().next().is_some_and(|c| !c.is_ascii_digit())
-        && s.chars().all(simple_char)
+        && s.chars().all(is_simple_char)
         && !RESERVED_WORDS.contains(&s)
 }
 
@@ -310,32 +319,112 @@ fn quoted_token(inner: String) -> Tok {
     }
 }
 
+/// The characters SMT-LIB 2.6 section 3.1 calls white space.
+fn is_smt_space(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r')
+}
+
+/// Whether `w` is a word SMT-LIB has: a simple symbol, reserved word or
+/// number, a keyword (`:` and a simple symbol), or a `#x…`/`#b…` literal.
+fn is_word(w: &str) -> bool {
+    if let Some(hex) = w.strip_prefix("#x") {
+        !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit())
+    } else if let Some(bin) = w.strip_prefix("#b") {
+        !bin.is_empty() && bin.chars().all(|c| matches!(c, '0' | '1'))
+    } else {
+        let name = w.strip_prefix(':').unwrap_or(w);
+        !name.is_empty() && name.chars().all(is_simple_char)
+    }
+}
+
+/// Whether a command that ordeal reads past, or that takes no argument, has
+/// the shape SMT-LIB gives it: `len` counts its head, `arg` is its first
+/// argument if that is a bare word. A script of another shape is not read
+/// the same way by every reader (Z3 takes arguments of `check-sat` as
+/// assumptions), so it is refused. Commands not listed here are `true`.
+fn has_smt_shape(cmd: &str, len: usize, arg: Option<&str>) -> bool {
+    let keyword = arg.is_some_and(|a| a.starts_with(':'));
+    match cmd {
+        "check-sat" | "get-model" | "exit" => len == 1,
+        "set-logic" | "get-value" => len == 2,
+        "get-info" => len == 2 && keyword,
+        "set-info" | "set-option" => (2..=3).contains(&len) && keyword,
+        _ => true,
+    }
+}
+
 /// Split raw source into tokens: `(`, `)`, `|quoted|` symbols, `"string"`
 /// literals, and bare atoms. Whitespace separates; `;` starts a line
 /// comment (outside a string or a quoted symbol).
+///
+/// Where a word ends decides what is a command and what is text, so the
+/// reader does not guess: a word ends at the first character that cannot be
+/// part of one, and a character SMT-LIB has no use for there is an error.
 fn tokenize(src: &str) -> Result<Vec<Tok>, SmtError> {
-    let mut toks = Vec::new();
-    let mut chars = src.chars().peekable();
-    while let Some(&c) = chars.peek() {
-        match c {
-            c if c.is_whitespace() => {
+    Ok(lex(src)?.into_iter().filter_map(|(tok, _)| tok).collect())
+}
+
+/// The characters of a text, with a look at the next one and the position.
+struct Cursor<'a> {
+    len: usize,
+    rest: std::str::Chars<'a>,
+}
+
+impl Cursor<'_> {
+    fn peek(&self) -> Option<char> {
+        self.rest.clone().next()
+    }
+
+    fn next(&mut self) -> Option<char> {
+        self.rest.next()
+    }
+
+    /// The byte offset of the next character.
+    fn at(&self) -> usize {
+        self.len - self.rest.as_str().len()
+    }
+}
+
+/// A token, or `None` for a line comment, and where it stands (bytes).
+type Piece = (Option<Tok>, Range<usize>);
+
+/// [`tokenize`], keeping the comments and the positions.
+fn lex(src: &str) -> Result<Vec<Piece>, SmtError> {
+    let mut pieces = Vec::new();
+    let mut chars = Cursor {
+        len: src.len(),
+        rest: src.chars(),
+    };
+    while let Some(c) = chars.peek() {
+        let start = chars.at();
+        let piece = match c {
+            c if is_smt_space(c) => {
                 chars.next();
+                continue;
             }
             ';' => {
-                // Line comment: consume through the newline.
-                for c in chars.by_ref() {
+                // Line comment: consume through the newline. The standard also
+                // ends a line at a lone carriage return, some readers do not.
+                while let Some(c) = chars.next() {
                     if c == '\n' {
                         break;
                     }
+                    if c == '\r' && !matches!(chars.peek(), None | Some('\n')) {
+                        return Err(SmtError::Parse(
+                            "a carriage return inside a comment: it may or may not end the line"
+                                .into(),
+                        ));
+                    }
                 }
+                None
             }
             '(' => {
                 chars.next();
-                toks.push(Tok::Open);
+                Some(Tok::Open)
             }
             ')' => {
                 chars.next();
-                toks.push(Tok::Close);
+                Some(Tok::Close)
             }
             '"' => {
                 // An SMT-LIB string literal (§3.1, #311): one token up to the
@@ -352,7 +441,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, SmtError> {
                         }
                         Some('"') => {
                             s.push('"');
-                            if chars.peek() == Some(&'"') {
+                            if chars.peek() == Some('"') {
                                 chars.next();
                                 s.push('"');
                             } else {
@@ -362,7 +451,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, SmtError> {
                         Some(c) => s.push(c),
                     }
                 }
-                toks.push(Tok::Atom(s));
+                Some(Tok::Atom(s))
             }
             '|' => {
                 // A `|...|` quoted symbol (SMT-LIB 2.6 §3.1): whitespace and
@@ -396,23 +485,155 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, SmtError> {
                         Some(c) => inner.push(c),
                     }
                 }
-                toks.push(quoted_token(inner));
+                Some(quoted_token(inner))
             }
-            _ => {
-                // A bare atom runs until whitespace, a paren, or a comment.
+            c if is_simple_char(c) || matches!(c, ':' | '#') => {
                 let mut s = String::new();
-                while let Some(&c) = chars.peek() {
-                    if c.is_whitespace() || c == '(' || c == ')' || c == ';' {
+                while let Some(c) = chars.peek() {
+                    // `:` and `#` only start a word; inside one they make it
+                    // a word SMT-LIB does not have, refused below.
+                    if !(is_simple_char(c) || matches!(c, ':' | '#'))
+                        && !(matches!(c, '"' | '|') && mutated(Mutation::WordKeepsQuote))
+                    {
                         break;
                     }
                     s.push(c);
                     chars.next();
                 }
-                toks.push(Tok::Atom(s));
+                if !is_word(&s) && !mutated(Mutation::WordKeepsQuote) {
+                    return Err(SmtError::Parse(format!("'{s}' is not a word of SMT-LIB")));
+                }
+                Some(Tok::Atom(s))
             }
+            c => {
+                return Err(SmtError::Parse(format!(
+                    "unexpected character U+{:04X}",
+                    c as u32
+                )));
+            }
+        };
+        pieces.push((piece, start..chars.at()));
+    }
+    Ok(pieces)
+}
+
+/// The shape of a script, for a caller that picks commands out of it.
+pub(crate) struct Layout {
+    /// Every line comment, `;` included.
+    pub(crate) comments: Vec<Range<usize>>,
+    /// Every command up to the first `exit`: its first three words (a list
+    /// or a quoted symbol among them is an empty word) and where it stands.
+    pub(crate) commands: Vec<([String; 3], Range<usize>)>,
+}
+
+/// Find the comments and the commands of `src` by the reader's own rules.
+pub(crate) fn layout(src: &str) -> Result<Layout, SmtError> {
+    let mut out = Layout {
+        comments: Vec::new(),
+        commands: Vec::new(),
+    };
+    let (mut depth, mut item, mut start) = (0usize, 0usize, 0usize);
+    let mut words: [String; 3] = Default::default();
+    for (tok, at) in lex(src)? {
+        let Some(tok) = tok else {
+            out.comments.push(at);
+            continue;
+        };
+        match tok {
+            Tok::Open => {
+                if depth == 0 {
+                    (item, start) = (0, at.start);
+                }
+                item += usize::from(depth == 1);
+                depth += 1;
+            }
+            Tok::Close if depth == 0 => {
+                return Err(SmtError::Parse("unexpected ')'".into()));
+            }
+            Tok::Close => {
+                depth -= 1;
+                if depth == 0 {
+                    let words = std::mem::take(&mut words);
+                    // A quoted name or a list is no command, although some
+                    // readers run `(|exit|)`.
+                    if !RESERVED_WORDS.contains(&words[0].as_str())
+                        || !has_smt_shape(&words[0], item, Some(&words[1]))
+                    {
+                        return Err(SmtError::Parse("not an SMT-LIB command".into()));
+                    }
+                    if words[0] == "exit" {
+                        return Ok(out);
+                    }
+                    out.commands.push((words, start..at.end));
+                }
+            }
+            Tok::Atom(_) | Tok::Quoted(_) if depth == 0 => {
+                return Err(SmtError::Parse("a word outside every command".into()));
+            }
+            Tok::Atom(a) if depth == 1 => {
+                if let Some(w) = words.get_mut(item) {
+                    *w = a;
+                }
+                item += 1;
+            }
+            Tok::Quoted(_) if depth == 1 => item += 1,
+            Tok::Atom(_) | Tok::Quoted(_) => {}
         }
     }
-    Ok(toks)
+    if depth > 0 {
+        return Err(SmtError::Parse("unclosed '('".into()));
+    }
+    Ok(out)
+}
+
+/// The operators the reader takes with an index, `((_ zero_extend 8) x)`.
+/// Z3 lets a script give these names another meaning.
+pub(crate) const INDEXED_OPERATORS: &[&str] = &[
+    "extract",
+    "zero_extend",
+    "sign_extend",
+    "rotate_left",
+    "rotate_right",
+    "repeat",
+];
+
+/// The names a command may introduce, without the bars of a quoted one: what
+/// a `declare-…` or `define-…` declares, and every `:named` term. For the
+/// commands that declare several names it is every word in them: too many,
+/// never too few.
+pub(crate) fn introduced_names(command: &str) -> Result<Vec<String>, SmtError> {
+    let words: Vec<(String, bool)> = tokenize(command)?
+        .into_iter()
+        .filter_map(|t| match t {
+            Tok::Atom(w) => Some((w, false)),
+            Tok::Quoted(w) => Some((w, true)),
+            Tok::Open | Tok::Close => None,
+        })
+        .collect();
+    let head = words.first().map_or("", |(w, _)| w.as_str());
+    let declared = match head {
+        "declare-const" | "declare-fun" | "declare-sort" | "define-const" | "define-fun"
+        | "define-fun-rec" | "define-sort" => 1,
+        h if h.starts_with("declare-") || h.starts_with("define-") => words.len(),
+        _ => 0,
+    };
+    let named = words
+        .windows(2)
+        .filter(|w| w[0] == (":named".to_string(), false))
+        .map(|w| w[1].0.clone());
+    // Z3 gives every constructor `c` of a datatype a tester `is-c`.
+    let testers = words
+        .iter()
+        .filter(|_| head.starts_with("declare-datatype"))
+        .map(|(w, _)| format!("is-{w}"));
+    Ok(words
+        .iter()
+        .skip(1)
+        .take(declared)
+        .map(|(w, _)| w.clone())
+        .chain(testers)
+        .chain(named)
+        .collect())
 }
 
 /// Parse a whole token stream into the sequence of top-level s-expressions
@@ -1359,6 +1580,13 @@ fn run_script_full<R>(input: &str, check: impl Fn(&Solver) -> R) -> Result<Scrip
             _ => return Err(SmtError::Parse("expected a command list".into())),
         };
         let cmd = as_atom(&items[0]).ok_or_else(|| SmtError::Parse("bad command head".into()))?;
+        if !has_smt_shape(cmd, items.len(), items.get(1).and_then(as_atom))
+            && !mutated(Mutation::WordKeepsQuote)
+        {
+            return Err(SmtError::Parse(format!(
+                "'{cmd}' does not have the arguments SMT-LIB gives it"
+            )));
+        }
         match cmd {
             // Accepted / ignored preamble.
             "set-logic" | "set-info" | "set-option" => {}
@@ -2166,6 +2394,96 @@ mod tests {
     }
 
     // rivet: verifies VER-088
+    /// A word ends where a string literal or a quoted symbol starts, with or
+    /// without a space. The commands inside are text: reading them as commands
+    /// made a satisfiable script `unsat`.
+    // rivet: verifies VER-109
+    #[test]
+    fn a_word_ends_at_a_quote_or_a_bar() {
+        for (q, name) in [('"', "string literal"), ('|', "quoted symbol")] {
+            let src =
+                format!("(set-info :k{q})(assert (= #b0 #b1))(set-info :j{q})\n(check-sat)\n");
+            assert!(is_sat(&src), "{name}: {:?}", verdict_of(&src));
+        }
+        let toks = tokenize("a\"b c\"d|e f|g").unwrap();
+        assert_eq!(toks.len(), 5);
+    }
+
+    /// Characters outside SMT-LIB 2.6 section 3.1 are refused, not skipped or
+    /// joined to a word: another reader may see different words there.
+    // rivet: verifies VER-109
+    #[test]
+    fn a_character_smt_lib_does_not_have_is_a_parse_error() {
+        for src in [
+            "(assert\u{a0}false)(check-sat)",
+            "(assert\u{c}false)(check-sat)",
+            "(assert\u{b}false)(check-sat)",
+            "(assert\u{2028}false)(check-sat)",
+            "(assert false)\u{0}(check-sat)",
+            "(assert a'b)(check-sat)",
+            "(assert a\\b)(check-sat)",
+            "; a carriage return ends this line for some readers\r(assert false)\n(check-sat)",
+        ] {
+            assert!(
+                matches!(verdict_of(src), Err(SmtError::Parse(_))),
+                "{src:?}"
+            );
+        }
+        assert!(solve_str("; dos line\r\n(assert true)\r\n\t(check-sat)\r\n").is_ok());
+    }
+
+    /// `#` starts a literal and `:` a keyword, nothing else. Z3 reads `#|` as
+    /// the start of a comment, so accepting it split the text differently.
+    // rivet: verifies VER-109
+    #[test]
+    fn a_word_that_smt_lib_does_not_have_is_a_parse_error() {
+        for src in [
+            "(set-info :a 1 #||)(assert false)(set-info :b 1 ||#)(check-sat)",
+            "(set-info :a 1 #| | |#)(assert false)(set-info :b 1 #| | |#)(check-sat)",
+            "(set-info :a #)(check-sat)",
+            "(set-info :a #x)(check-sat)",
+            "(set-info :a #b2)(check-sat)",
+            "(set-info :a #xfg)(check-sat)",
+            "(set-info :a b#x1)(check-sat)",
+            "(set-info :a b:c)(check-sat)",
+            "(set-info : a)(check-sat)",
+            "(set-info :a:b)(check-sat)",
+        ] {
+            assert!(
+                matches!(verdict_of(src), Err(SmtError::Parse(_))),
+                "{src:?}"
+            );
+        }
+        assert!(is_sat("(set-info :a #xfF)(set-info :b #b01)(check-sat)"));
+    }
+
+    /// A command whose arguments mean nothing to ordeal must still have the
+    /// shape SMT-LIB gives it: Z3 takes the arguments of `check-sat` as
+    /// assumptions.
+    // rivet: verifies VER-109
+    #[test]
+    fn a_command_of_the_wrong_shape_is_a_parse_error() {
+        for src in [
+            "(check-sat false)",
+            "(assert false)(check-sat (assert true))",
+            "(set-info)(check-sat)",
+            "(set-info a b)(check-sat)",
+            "(set-info :a b (assert false))(check-sat)",
+            "(set-option)(check-sat)",
+            "(set-logic QF_BV QF_BV)(check-sat)",
+            "(check-sat)(get-model a)",
+            "(check-sat)(exit 0)",
+        ] {
+            assert!(
+                matches!(verdict_of(src), Err(SmtError::Parse(_))),
+                "{src:?}"
+            );
+        }
+        assert!(is_sat(
+            "(set-logic QF_BV)(set-info :a)(set-option :b (c d))(check-sat)(get-model)(exit)"
+        ));
+    }
+
     #[test]
     fn an_unterminated_string_literal_is_a_parse_error() {
         for src in [

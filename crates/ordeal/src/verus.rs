@@ -47,8 +47,10 @@
 //! A mis-slice can therefore lose a proof (reporting `Sat`/`Unknown`, which a
 //! caller must treat conservatively) but can never manufacture one. Any symbol
 //! the goal needs but the slice dropped surfaces as an undeclared-symbol parse
-//! error rather than a silently different problem.
+//! error rather than a silently different problem, and a log whose dropped part
+//! gives a name of the block another meaning is refused.
 
+use crate::smtlib::{INDEXED_OPERATORS, introduced_names, layout};
 use std::fmt;
 
 /// Verus's own marker for a query it split out for bit-vector reasoning.
@@ -57,6 +59,9 @@ const BITVECTOR_MARKER: &str = ";; query spun off because: bitvector";
 
 /// Verus switches Z3 into bit-blasting mode immediately before the block.
 const BITBLAST_MARKER: &str = "tactic.default_tactic sat";
+
+/// The option [`BITBLAST_MARKER`] sets, as SMT-LIB spells it.
+const BITBLAST_OPTION: &str = ":tactic.default_tactic";
 
 /// Why a Verus log could not be turned into a QF_BV obligation.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -86,7 +91,8 @@ impl fmt::Display for VerusError {
             VerusError::NoBitBlastBlock => write!(
                 f,
                 "bitvector query does not have exactly one `{BITBLAST_MARKER}` block: \
-                 unexpected Verus log shape, or more than one obligation in one log"
+                 unexpected Verus log shape, more than one obligation in one log, text that \
+                 is not SMT-LIB 2.6, or a prelude that gives a name of the block another meaning"
             ),
             VerusError::NoCheckSat => write!(
                 f,
@@ -121,54 +127,71 @@ pub struct BvObligation {
 /// with [`VerusError::NoCheckSat`]: one result cannot speak for several
 /// obligations, and Verus writes one file per obligation.
 pub fn extract(log: &str) -> Result<BvObligation, VerusError> {
-    if !log.contains(BITVECTOR_MARKER) {
+    if !is_bitvector_query(log) {
         return Err(VerusError::NotBitVector);
     }
-    let lines: Vec<&str> = log.lines().collect();
-
-    let count = |needle: &str| {
-        lines
-            .iter()
-            .filter(|l| !l.trim_start().starts_with(';'))
-            .map(|l| l.matches(needle).count())
-            .sum::<usize>()
-    };
-    if count(BITBLAST_MARKER) > 1 {
-        return Err(VerusError::NoBitBlastBlock);
-    }
-    if count("(check-sat") > 1 {
-        return Err(VerusError::NoCheckSat);
+    // The reader's own rules decide what a command is and what is text, so
+    // a string or a quoted symbol that holds a whole block is still text.
+    let layout = layout(log).map_err(|_| VerusError::NoBitBlastBlock)?;
+    let mut comments = layout
+        .comments
+        .iter()
+        .map(|c| (c.end, log[c.clone()].trim()));
+    if !comments
+        .clone()
+        .any(|(_, c)| c.starts_with(BITVECTOR_MARKER))
+    {
+        return Err(VerusError::NotBitVector);
     }
 
     // Verus emits the prelude first, then reconfigures Z3 immediately before
-    // the goal.
-    let start = lines
-        .iter()
-        .position(|l| l.contains(BITBLAST_MARKER))
+    // the goal. One block, one check.
+    let commands = &layout.commands;
+    let only = |is: &dyn Fn(&[String; 3]) -> bool| {
+        let mut hits = (0..commands.len()).filter(|&i| is(&commands[i].0));
+        hits.next().filter(|_| hits.next().is_none())
+    };
+    let start = only(&|w| w[0] == "set-option" && w[1] == BITBLAST_OPTION && w[2] == "sat")
         .ok_or(VerusError::NoBitBlastBlock)?;
-    let end = lines[start..]
-        .iter()
-        .position(|l| l.trim() == "(check-sat)")
-        .map(|i| start + i)
+    let end = only(&|w| w[0].starts_with("check-sat"))
+        .filter(|&i| i > start && commands[i].0[0] == "check-sat")
         .ok_or(VerusError::NoCheckSat)?;
 
-    // The nearest preceding `;; <file>:<line>:<col>` comment names the lemma.
-    let location = lines[..start]
+    // The prelude is left out, so it must not say what the block means: a
+    // name it introduces is neither declared again in the block nor one of
+    // the indexed operators.
+    let names = |part: &[([String; 3], std::ops::Range<usize>)]| {
+        let names = part
+            .iter()
+            .map(|(_, at)| introduced_names(&log[at.clone()]));
+        names.collect::<Result<Vec<_>, _>>().map(|n| n.concat())
+    };
+    let own = names(&commands[start..end]).map_err(|_| VerusError::NoBitBlastBlock)?;
+    let prelude = names(&commands[..start]).map_err(|_| VerusError::NoBitBlastBlock)?;
+    if prelude
         .iter()
-        .rev()
-        .find(|l| l.starts_with(";; ") && l.contains(".rs:"))
-        .map(|l| l.trim_start_matches(";; ").trim().to_string());
+        .any(|n| own.contains(n) || INDEXED_OPERATORS.contains(&n.as_str()))
+    {
+        return Err(VerusError::NoBitBlastBlock);
+    }
 
-    // Keep the block verbatim minus solver-configuration noise, which carries
-    // no semantics: `set-option` tunes Z3, `get-info` asks for statistics.
+    // The nearest preceding `;; <file>:<line>:<col>` comment names the lemma.
+    let location = comments
+        .rfind(|(end, c)| {
+            *end <= commands[start].1.start && c.starts_with(";; ") && c.contains(".rs:")
+        })
+        .map(|(_, c)| c.trim_start_matches(";; ").to_string());
+
+    // Keep the block's commands verbatim minus `get-info` (statistics)
+    // and `set-option`. The block is read as the standard defines it: Z3's
+    // `rewriter.hi_div0 false`, which leaves division by zero open, is not
+    // followed.
     let mut out = String::from("(set-logic QF_BV)\n");
-    for line in &lines[start..=end] {
-        let t = line.trim_start();
-        if t.starts_with("(set-option") || t.starts_with("(get-info") {
-            continue;
+    for (words, at) in &commands[start..=end] {
+        if !matches!(words[0].as_str(), "set-option" | "get-info") {
+            out.push_str(&log[at.clone()]);
+            out.push('\n');
         }
-        out.push_str(line);
-        out.push('\n');
     }
     Ok(BvObligation {
         location,
@@ -279,6 +302,82 @@ mod tests {
     /// as `=` over BOOLEAN operands. This is the obligation that exposed the
     /// gap: before boolean `=` was supported the reader died with
     /// `unsupported: bitvector operator 'and'`.
+    /// Commands are what SMT-LIB says they are, not lines that look like
+    /// them. Each of these logs answered wrongly before v0.39.2.
+    #[test]
+    fn text_that_only_looks_like_a_command_is_not_one() {
+        let block = format!("\n(set-option :{BITBLAST_MARKER})\n(assert false)\n(check-sat)\n");
+        // The whole block stands in a string, a quoted symbol or after `exit`.
+        for (before, after) in [
+            ("(set-info :note \"", "\")\n"),
+            ("(set-info :note |", "|)\n"),
+            ("(exit)", ""),
+        ] {
+            for end in ["", "( check-sat )\n"] {
+                let log = format!("{BITVECTOR_MARKER}\n{before}{block}{after}{end}");
+                assert!(extract(&log).is_err(), "{log}");
+            }
+        }
+        // A quoted command name and a check with arguments are not SMT-LIB.
+        for odd in ["(|exit|)", "(|check-sat|)", "()", "(set-info :a 1 #||)"] {
+            let log = format!("{BITVECTOR_MARKER}\n{odd}{block}");
+            assert!(extract(&log).is_err(), "{log}");
+        }
+        let log = format!("{BITVECTOR_MARKER}{block}").replace("(check-sat)", "(check-sat p)");
+        assert!(extract(&log).is_err(), "{log}");
+        // The spin-off marker counts only as a comment.
+        let log = format!("; root\n(set-info :note \"\n{BITVECTOR_MARKER}\n\"){block}");
+        assert_eq!(extract(&log), Err(VerusError::NotBitVector));
+        // Two checks, however they are written.
+        let log = format!("{BITVECTOR_MARKER}{block}( check-sat )\n");
+        assert_eq!(extract(&log), Err(VerusError::NoCheckSat));
+    }
+
+    /// What is left out must not change what is kept: Z3 takes a prelude's
+    /// `zero_extend` for the one the block means.
+    #[test]
+    fn a_prelude_that_renames_what_the_block_uses_is_refused() {
+        let block = format!(
+            "(set-option :{BITBLAST_MARKER})(declare-const x (_ BitVec 8))(declare-const is-y Bool)\n\
+             (assert (distinct ((_ zero_extend 8) x) ((_ zero_extend 8) x)))(check-sat)"
+        );
+        let with = |prelude: &str| extract(&format!("{BITVECTOR_MARKER}\n{prelude}{block}"));
+        for bad in [
+            "(declare-fun zero_extend ((_ BitVec 8)) (_ BitVec 16))",
+            "(define-fun |extract| ((a (_ BitVec 8))) (_ BitVec 8) a)",
+            "(declare-datatypes ((D 0)) (((rotate_left (f Int)))))",
+            "(declare-const x (_ BitVec 4))",
+            "(declare-datatypes ((D 0)) (((mk (x Int)))))",
+            "(declare-datatype D ((y)))", // Z3 adds `is-y`
+            "(assert (! true :named x))",
+            "(assert (forall ((i Int)) (or (! (= i 0) :named |x|) true)))",
+        ] {
+            assert_eq!(with(bad), Err(VerusError::NoBitBlastBlock), "{bad}");
+        }
+        // Other names, and the operators used as such, are fine.
+        for good in [
+            "(declare-fun y ((_ BitVec 8)) (_ BitVec 16))",
+            "(define-fun f ((a (_ BitVec 8))) (_ BitVec 4) ((_ extract 3 0) a))",
+            "(assert (= ((_ zero_extend 8) #x01) #x0001))",
+            "(assert (! (= x 1) :qid x :named other))",
+        ] {
+            assert!(with(good).is_ok(), "{good}");
+        }
+    }
+
+    #[test]
+    fn a_command_is_kept_whatever_shares_its_line() {
+        let log = format!(
+            "{BITVECTOR_MARKER}\n(set-option :{BITBLAST_MARKER})(assert (= #b0 #b1))\n\
+             (set-option\n :rlimit 0) (assert (= #b1 #b1)) (get-info :version)\n( check-sat )"
+        );
+        let o = extract(&log).expect("one block, one check");
+        assert_eq!(
+            o.script,
+            "(set-logic QF_BV)\n(assert (= #b0 #b1))\n(assert (= #b1 #b1))\n( check-sat )\n"
+        );
+    }
+
     #[test]
     fn gale_mpu_biconditional_discharges() {
         let o = extract(REAL_MPU_LOG).expect("gale's mpu obligation must lift");

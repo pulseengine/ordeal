@@ -46,7 +46,7 @@ fn run(name: &str, log: &str) -> (Option<i32>, String) {
 fn a_single_obligation_is_decided() {
     let (code, text) = run("false", &format!("{HEADER}{FALSE_OBLIGATION}"));
     assert_eq!(code, Some(1), "{text}");
-    assert!(text.contains("does NOT hold"), "{text}");
+    assert!(text.contains("NOT proved"), "{text}");
     let (code, text) = run("true", &format!("{HEADER}{TRUE_OBLIGATION}"));
     assert_eq!(code, Some(0), "{text}");
     assert!(text.contains("1 discharged, 0 failed"), "{text}");

@@ -90,13 +90,35 @@ pub fn bv_sort(term: &BvTerm) -> Result<Sort, EvalError> {
         }
         BvTerm::Concat(a, b) => check_width(bv_sort(a)?.width + bv_sort(b)?.width)?,
         BvTerm::ZeroExt { by, arg } | BvTerm::SignExt { by, arg } => {
-            check_width(bv_sort(arg)?.width + by)?
+            check_width(bv_sort(arg)?.width.saturating_add(*by))?
         }
-        BvTerm::Ite { then_, else_, .. } => {
+        BvTerm::Ite { cond, then_, else_ } => {
+            check_bool_sorts(cond)?;
             same_width(bv_sort(then_)?.width, bv_sort(else_)?.width)?
         }
     };
     Ok(Sort::new(w))
+}
+
+/// Check that every comparison under `term` is well-sorted.
+pub(crate) fn check_bool_sorts(term: &BoolTerm) -> Result<(), EvalError> {
+    match term {
+        BoolTerm::Eq(a, b)
+        | BoolTerm::Ne(a, b)
+        | BoolTerm::Ult(a, b)
+        | BoolTerm::Ule(a, b)
+        | BoolTerm::Ugt(a, b)
+        | BoolTerm::Uge(a, b)
+        | BoolTerm::Slt(a, b)
+        | BoolTerm::Sle(a, b)
+        | BoolTerm::Sgt(a, b)
+        | BoolTerm::Sge(a, b) => same_width(bv_sort(a)?.width, bv_sort(b)?.width).map(|_| ()),
+        BoolTerm::Not(t) => check_bool_sorts(t),
+        BoolTerm::And(a, b) | BoolTerm::Or(a, b) => {
+            check_bool_sorts(a)?;
+            check_bool_sorts(b)
+        }
+    }
 }
 
 /// Evaluate a bitvector term to its concrete value (masked to its width).
