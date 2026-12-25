@@ -221,6 +221,7 @@ mod tests {
     /// for the slicer to keep out.
     const REAL_MPU_LOG: &str = include_str!("../tests/fixtures/verus_gale_mpu_pow2_raw.smt2");
 
+    // rivet: verifies VER-113
     #[test]
     fn extracts_the_bitvector_block_from_a_real_verus_log() {
         let o = extract(REAL_LOG).expect("real Verus log must yield an obligation");
@@ -303,7 +304,8 @@ mod tests {
     /// gap: before boolean `=` was supported the reader died with
     /// `unsupported: bitvector operator 'and'`.
     /// Commands are what SMT-LIB says they are, not lines that look like
-    /// them. Each of these logs answered wrongly before v0.39.2.
+    /// them. Each of these logs answered wrongly before v0.39.3.
+    // rivet: verifies VER-113
     #[test]
     fn text_that_only_looks_like_a_command_is_not_one() {
         let block = format!("\n(set-option :{BITBLAST_MARKER})\n(assert false)\n(check-sat)\n");
@@ -335,6 +337,7 @@ mod tests {
 
     /// What is left out must not change what is kept: Z3 takes a prelude's
     /// `zero_extend` for the one the block means.
+    // rivet: verifies VER-113
     #[test]
     fn a_prelude_that_renames_what_the_block_uses_is_refused() {
         let block = format!(
@@ -365,6 +368,7 @@ mod tests {
         }
     }
 
+    // rivet: verifies VER-113
     #[test]
     fn a_command_is_kept_whatever_shares_its_line() {
         let log = format!(
@@ -378,6 +382,7 @@ mod tests {
         );
     }
 
+    // rivet: verifies VER-113
     #[test]
     fn gale_mpu_biconditional_discharges() {
         let o = extract(REAL_MPU_LOG).expect("gale's mpu obligation must lift");

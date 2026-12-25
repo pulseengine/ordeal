@@ -2016,7 +2016,7 @@ artifacts:
     type: sw-verification
     title: "Words end where SMT-LIB ends them: unit tests and a word-split comparison with Z3 (TR-109)"
     status: verified
-    release: v0.39.2
+    release: v0.39.3
     description: "crates/ordeal/src/smtlib.rs: a_word_ends_at_a_quote_or_a_bar and a_character_smt_lib_does_not_have_is_a_parse_error, both red on v0.39.1. crates/ordeal/src/oracle_front.rs: front_leg_agrees_on_generated_scripts also runs check_word_splitting, 10^4 scripts compared with Z3's own reader, and the WordKeepsQuote mutation, which must turn it red."
     tags: [smtlib, front-end, oracle, differential, negative-control]
     fields:
@@ -2031,7 +2031,7 @@ artifacts:
     type: sw-verification
     title: Ill-sorted conditions and huge extensions are Unknown (TR-111)
     status: implemented
-    release: v0.39.2
+    release: v0.39.3
     description: "crates/ordeal/src/solver.rs: an_ill_sorted_condition_or_a_huge_extension_is_unknown runs four queries through validate and check. It panics on v0.39.1."
     tags: [robustness, negative-control]
     fields:
@@ -2046,7 +2046,7 @@ artifacts:
     type: sw-verification
     title: "Text that only looks like a command is not one: crafted and real Verus logs (TR-113)"
     status: implemented
-    release: v0.39.2
+    release: v0.39.3
     description: "crates/ordeal/src/verus.rs: text_that_only_looks_like_a_command_is_not_one, a_command_is_kept_whatever_shares_its_line and a_prelude_that_renames_what_the_block_uses_is_refused, each red before its change. Four faults planted in a copy (exit ignored, marker accepted anywhere, several checks accepted, options kept) each turn one of the module's tests red. The other tests of the module read the two real Verus logs."
     tags: [smtlib, verus, negative-control]
     fields:

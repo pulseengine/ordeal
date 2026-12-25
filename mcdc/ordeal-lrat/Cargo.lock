@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "ordeal-lrat"
-version = "0.39.2"
+version = "0.39.3"
 
 [[package]]
 name = "ordeal-lrat-mcdc"
