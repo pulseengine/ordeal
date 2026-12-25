@@ -2438,7 +2438,7 @@ artifacts:
     type: sw-req
     title: A solver entry point that imports no WASI interface decides a script string and returns the verdict with its evidence
     status: draft
-    release: v0.40.0
+    release: v0.41.0
     description: "synth's full-chain dogfood embeds ordeal as its first tool with no WASI host; ordeal.wasm today is a WASI CLI component (v0.38.1 imports 18 WASI 0.2.12 interfaces). Owner decisions 2026-11-27 (scope for v0.39.0) and 2026-12-01 (shape and budget, with input from gale, kiln and synth, #357). Requirement: an exported entry point decides a QF_BV SMT-LIB script given as a string and returns sat with the model, unsat with the LRAT certificate (CNF + proof), unknown with a reason, or a reader error with its class (usage, unsupported, parse). Shape: a component export that imports no wasi:* interface, fused to a core module by meld for WASI-free hosts; single-shot (a resumable start/step API is #364). Bound: an optional deterministic step budget in the options, counted in a unit of statically bounded cost (a propagation or a clause visit, not a conflict); exhaustion returns unknown and every verdict reports steps_used; clause storage and input size have fixed capacities whose limits also return unknown, never a trap or panic; the same query, options and budget give the same verdict and steps_used. Host fuel (kiln, wasmtime) is only an outer backstop whose trap the caller treats as unknown; synth's native route has no fuel. WCET: synth bounds Cortex-M3/M4 code only, and only loops written as i < (n & K) with K a compile-time constant, opted in through a --wcet-hints file; it refuses memory.grow, call_indirect, non-self recursion and i64 software division, so a bounded check needs a step cap K, fixed static storage and no trait objects on that path. The v0.39.0 deliverable measures this with synth --emit-wcet on the fused module and records each refusal; a finite WCET is a follow-up, not an acceptance criterion here. An unsat is returned only after the verified LRAT checker accepted it, as on every other path. Its interface is derived from a spar AADL model, not hand-written. Effect: behaviour. Issue #357."
     tags: [wasm, component, api, no-wasi, synth]
     fields:
@@ -2581,3 +2581,44 @@ artifacts:
         target: SYS-006
       - type: allocated-to
         target: ARC-001
+
+  - id: TR-105
+    type: sw-req
+    title: A check deadline also holds while a trusted-kernel pass is running
+    status: draft
+    release: v0.40.0
+    description: "check_with_deadline and check_sliver_with_deadline read the clock before each trusted-kernel pass (encode, compact, tseitin, the re-check of a verdict), but a pass that has started runs to the end. On a 2560-node 64-bit multiply chain, deadlines of 5.8 to 7.7 s were overrun by 1.9 to 4.6 s in every run, and no upper bound is known (issue #394). Requirement: a call returns within its deadline plus a stated slack also when the time runs out inside a kernel pass; the result is then Unknown. The verified kernel stays unchanged, or its Lean proofs carry over to the change. loom is told when this ships (pulseengine/loom#313). Issue #394."
+    tags: [deadline, liveness, kernel, loom]
+    fields:
+      effect: behaviour
+      priority: should
+      req-type: functional
+      verification-criteria: "A test with a 64-bit multiplication chain and a late deadline fails on v0.39.0 and passes after the change: it returns Unknown within the deadline plus the stated slack; a deadline swept across the call never gives a wrong or unchecked verdict; a generous deadline gives the same certified verdict as no deadline; the Lean build is green."
+    links:
+      - type: derives-from
+        target: SYS-006
+      - type: allocated-to
+        target: ARC-001
+
+      - type: traces-to
+        target: TR-102
+
+  - id: TR-106
+    type: sw-req
+    title: A deadline test that fails in a release build fails a required CI job
+    status: draft
+    release: v0.40.0
+    description: "The deadline tests of TR-102 failed in 3 of 8 release-build CI runs, and the only job that runs them in release is continue-on-error, so CI reported success (issue #393). Requirement: the tests measure what the call itself used, so load on the machine does not decide the result, and a red deadline test in a release build blocks the merge. No bound and no job is loosened for it. Issue #393."
+    tags: [deadline, ci, test]
+    fields:
+      effect: confidence
+      priority: should
+      req-type: constraint
+      verification-criteria: The deadline tests run in release in a job that is required for merging; a planted removed clock charge turns each test and that job red; repeated runs on the CI runners without a plant are green.
+    links:
+      - type: derives-from
+        target: SYS-006
+      - type: allocated-to
+        target: ARC-001
+      - type: traces-to
+        target: TR-102
