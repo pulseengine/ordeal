@@ -94,12 +94,12 @@ jobs:
           TAG: ${{ steps.rel.outputs.tag }}
         run: git checkout --quiet "$TAG"
 
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11-15 (#190); toolchain input required
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-11-15 (#190); toolchain input required
         with:
           toolchain: 1.100.0
         if: steps.rel.outputs.skip != 'true'
 
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+      - uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
         if: steps.rel.outputs.skip != 'true'
         with:
           tool: cargo-audit@0.22.2
@@ -158,7 +158,7 @@ jobs:
 
       - name: Install cosign (publish only)
         if: steps.cmp.outputs.changed == 'true' && env.PUBLISH == 'true'
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
         with:
           cosign-release: 'v2.4.1'
 

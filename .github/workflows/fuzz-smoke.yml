@@ -48,7 +48,7 @@ jobs:
         # A dated nightly from the input (owner rule 2026-11-21: exact
         # toolchains); the pinned commit only fixes the action's code
         # (dependabot moved the nightly branch pin in #329).
-        uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master 2026-11-15 (#190); toolchain input required
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master 2026-11-15 (#190); toolchain input required
         with:
           toolchain: nightly-2026-11-20
 
@@ -71,7 +71,7 @@ jobs:
 
       - name: Install cargo-fuzz
         if: steps.detect.outputs.have_fuzz == 'true'
-        uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2
         with:
           tool: cargo-fuzz@0.13.2
 
